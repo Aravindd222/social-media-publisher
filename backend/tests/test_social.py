@@ -4,6 +4,7 @@ import urllib.parse
 
 import pytest
 
+from app.models.post import Post
 from app.models.social_account import SocialAccount
 from app.models.user import User
 from app.services.crypto import decrypt_token, encrypt_token
@@ -43,7 +44,6 @@ def test_social_status_and_instagram_connect_validation(client, auth_headers, db
         "instagram_connected": False,
     }
 
-    # Invalid Instagram credentials rejected before DB write
     monkeypatch.setattr(
         "app.routers.social.validate_instagram_credentials",
         MagicMock(side_effect=ValueError("Invalid Instagram credentials")),
@@ -56,7 +56,6 @@ def test_social_status_and_instagram_connect_validation(client, auth_headers, db
     assert bad_conn.status_code == 400
     assert db_session.query(SocialAccount).count() == 0
 
-    # Valid Instagram credentials encrypted at rest
     monkeypatch.setattr(
         "app.routers.social.validate_instagram_credentials",
         lambda access_token, ig_user_id: None,
@@ -101,7 +100,6 @@ def test_linkedin_oauth_init_callback_encryption_and_replay_protection(
     status_res = client.get("/social/status", headers=auth_headers)
     assert status_res.json()["linkedin_connected"] is True
 
-    # Replaying the same state must fail because GETDEL consumed it
     replay_res = client.get(
         f"/social/callback/linkedin?code=auth-code&state={state}",
         follow_redirects=False,
@@ -115,7 +113,6 @@ def test_ensure_valid_token_refresh_and_missing_refresh_token_fast_fail(
 ):
     user = db_session.query(User).filter(User.email == "testuser@example.com").first()
 
-    # Case 1: Expired token without refresh_token -> fast fail
     no_refresh_account = SocialAccount(
         user_id=user.id,
         platform="linkedin",
@@ -138,7 +135,6 @@ def test_ensure_valid_token_refresh_and_missing_refresh_token_fast_fail(
     )
     assert pub_res.status_code == 401
 
-    # Case 2: Expired token with refresh_token -> refreshes and re-encrypts
     no_refresh_account.refresh_token = encrypt_token("valid-refresh-token")
     db_session.commit()
 
@@ -158,19 +154,32 @@ def test_ensure_valid_token_refresh_and_missing_refresh_token_fast_fail(
     assert decrypt_token(no_refresh_account.refresh_token) == "new-refresh-token"
 
 
-def test_linkedin_publish_schedule_and_reschedule(client, auth_headers, monkeypatch, mock_celery):
+def test_linkedin_publish_idempotency_schedule_and_edit_conflicts(
+    client, auth_headers, db_session, monkeypatch
+):
     _connect_linkedin_via_oauth(client, auth_headers, monkeypatch)
 
-    publish_mock = MagicMock()
+    publish_mock = MagicMock(return_value="urn:li:share:999")
     monkeypatch.setattr("app.routers.social.publish_linkedin_with_image", publish_mock)
 
-    pub_res = client.post(
+    headers_with_key = {**auth_headers, "Idempotency-Key": "idem-li-1"}
+    pub_res1 = client.post(
         "/social/publish",
-        headers=auth_headers,
+        headers=headers_with_key,
         data={"content": "Hello LinkedIn!"},
     )
-    assert pub_res.status_code == 200
-    assert pub_res.json() == {"status": "published"}
+    assert pub_res1.status_code == 200
+    assert pub_res1.json()["status"] == "published"
+    assert pub_res1.json()["external_post_id"] == "urn:li:share:999"
+
+    # Second call with same Idempotency-Key must not re-publish
+    pub_res2 = client.post(
+        "/social/publish",
+        headers=headers_with_key,
+        data={"content": "Hello LinkedIn!"},
+    )
+    assert pub_res2.status_code == 200
+    assert pub_res2.json() == pub_res1.json()
     publish_mock.assert_called_once_with("li-access-token", "li-user-123", "Hello LinkedIn!", None)
 
     eta = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
@@ -180,12 +189,8 @@ def test_linkedin_publish_schedule_and_reschedule(client, auth_headers, monkeypa
         data={"content": "Scheduled LinkedIn", "scheduled_at": eta},
     )
     assert sched_res.status_code == 200
-    assert sched_res.json() == {"status": "scheduled"}
-    mock_celery["linkedin_apply_async"].assert_called_once()
-
-    scheduled_posts = client.get("/posts/me?status=scheduled", headers=auth_headers).json()
-    assert len(scheduled_posts) == 1
-    post_id = scheduled_posts[0]["id"]
+    assert sched_res.json()["status"] == "scheduled"
+    post_id = sched_res.json()["post_id"]
 
     new_eta = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
     edit_res = client.put(
@@ -195,10 +200,39 @@ def test_linkedin_publish_schedule_and_reschedule(client, auth_headers, monkeypa
     )
     assert edit_res.status_code == 200
     assert edit_res.json()["status"] == "rescheduled"
-    mock_celery["revoke"].assert_called_once_with("mock-celery-task-id")
+
+    post = db_session.query(Post).filter(Post.id == post_id).first()
+    post.status = "retrying"
+    post.retry_count = 2
+    post.next_retry_at = datetime.now(timezone.utc) + timedelta(minutes=5)
+    post.error_message = "transient"
+    db_session.commit()
+
+    retrying_edit_res = client.put(
+        f"/social/{post_id}",
+        headers=auth_headers,
+        data={"content": "Rescheduled from retrying", "scheduled_at": new_eta},
+    )
+    assert retrying_edit_res.status_code == 200
+    db_session.refresh(post)
+    assert post.status == "scheduled"
+    assert post.retry_count == 0
+    assert post.next_retry_at is None
+    assert post.locked_at is None
+    assert post.error_message is None
+
+    # Editing a publishing/published post returns 409 Conflict
+    post.status = "publishing"
+    db_session.commit()
+    conflict_res = client.put(
+        f"/social/{post_id}",
+        headers=auth_headers,
+        data={"content": "Blocked", "scheduled_at": new_eta},
+    )
+    assert conflict_res.status_code == 409
 
 
-def test_instagram_publish_and_schedule(client, auth_headers, monkeypatch, mock_celery):
+def test_instagram_publish_and_schedule(client, auth_headers, db_session, monkeypatch):
     monkeypatch.setattr(
         "app.routers.social.validate_instagram_credentials",
         lambda access_token, ig_user_id: None,
@@ -213,9 +247,10 @@ def test_instagram_publish_and_schedule(client, auth_headers, monkeypatch, mock_
         "app.routers.social.save_image_and_get_url",
         lambda file: "https://res.cloudinary.com/test/image/upload/sample.jpg",
     )
-    monkeypatch.setattr("app.routers.social.create_media_container", lambda **kwargs: "container-1")
+    create_mock = MagicMock(return_value="container-1")
+    monkeypatch.setattr("app.routers.social.create_media_container", create_mock)
     monkeypatch.setattr("app.routers.social.wait_for_container", lambda token, cid: None)
-    monkeypatch.setattr("app.routers.social.publish_media", lambda **kwargs: {"id": "ig-post-1"})
+    monkeypatch.setattr("app.routers.social.publish_media", lambda **kwargs: "ig-post-1")
 
     pub_res = client.post(
         "/social/publish/instagram",
@@ -224,7 +259,13 @@ def test_instagram_publish_and_schedule(client, auth_headers, monkeypatch, mock_
         files={"image": ("photo.jpg", b"fake-image-bytes", "image/jpeg")},
     )
     assert pub_res.status_code == 200
-    assert pub_res.json() == {"status": "published"}
+    assert pub_res.json()["status"] == "published"
+    assert pub_res.json()["external_post_id"] == "ig-post-1"
+    assert create_mock.call_args.kwargs["access_token"] == "ig-token"
+
+    post_record = db_session.query(Post).filter(Post.id == pub_res.json()["post_id"]).first()
+    assert post_record.ig_container_id == "container-1"
+    assert post_record.status == "published"
 
     eta = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
     sched_res = client.post(
@@ -235,4 +276,3 @@ def test_instagram_publish_and_schedule(client, auth_headers, monkeypatch, mock_
     )
     assert sched_res.status_code == 200
     assert sched_res.json()["status"] == "scheduled"
-    mock_celery["instagram_apply_async"].assert_called_once()

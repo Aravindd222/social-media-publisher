@@ -17,6 +17,13 @@ def test_posts_summary_and_listing(client, auth_headers, db_session):
             ),
             Post(
                 user_id=user.id,
+                platform="linkedin",
+                content="Retrying post",
+                status="retrying",
+                scheduled_at=datetime.now(timezone.utc) + timedelta(hours=1),
+            ),
+            Post(
+                user_id=user.id,
                 platform="instagram",
                 content="Published post",
                 status="published",
@@ -36,27 +43,32 @@ def test_posts_summary_and_listing(client, auth_headers, db_session):
     summary_res = client.get("/posts/summary", headers=auth_headers)
     assert summary_res.status_code == 200
     summary = summary_res.json()
-    assert summary["total"] == 3
-    assert summary["scheduled"] == 1
+    assert summary["total"] == 4
+    assert summary["scheduled"] == 2
     assert summary["published"] == 1
     assert summary["failed"] == 1
-    assert len(summary["recent"]) == 3
+    assert len(summary["recent"]) == 4
 
     scheduled_res = client.get("/posts/me?status=scheduled", headers=auth_headers)
     assert scheduled_res.status_code == 200
-    assert len(scheduled_res.json()) == 1
-    assert scheduled_res.json()[0]["content"] == "Scheduled post"
+    contents = {p["content"] for p in scheduled_res.json()}
+    assert contents == {"Scheduled post", "Retrying post"}
 
 
-def test_get_post_and_cancel_scheduled_post(client, auth_headers, db_session, mock_celery):
+def test_get_post_and_cancel_conflicts(client, auth_headers, db_session):
     user = db_session.query(User).filter(User.email == "testuser@example.com").first()
     scheduled_post = Post(
         user_id=user.id,
         platform="linkedin",
         content="To cancel",
         status="scheduled",
-        celery_task_id="task-123",
         scheduled_at=datetime.now(timezone.utc) + timedelta(hours=2),
+    )
+    publishing_post = Post(
+        user_id=user.id,
+        platform="linkedin",
+        content="Currently publishing",
+        status="publishing",
     )
     published_post = Post(
         user_id=user.id,
@@ -64,9 +76,10 @@ def test_get_post_and_cancel_scheduled_post(client, auth_headers, db_session, mo
         content="Already published",
         status="published",
     )
-    db_session.add_all([scheduled_post, published_post])
+    db_session.add_all([scheduled_post, publishing_post, published_post])
     db_session.commit()
     db_session.refresh(scheduled_post)
+    db_session.refresh(publishing_post)
     db_session.refresh(published_post)
 
     get_res = client.get(f"/posts/{scheduled_post.id}", headers=auth_headers)
@@ -79,7 +92,9 @@ def test_get_post_and_cancel_scheduled_post(client, auth_headers, db_session, mo
     cancel_res = client.delete(f"/posts/{scheduled_post.id}", headers=auth_headers)
     assert cancel_res.status_code == 200
     assert cancel_res.json() == {"status": "cancelled"}
-    mock_celery["revoke"].assert_called_once_with("task-123", terminate=False)
 
-    bad_cancel = client.delete(f"/posts/{published_post.id}", headers=auth_headers)
-    assert bad_cancel.status_code == 400
+    publishing_cancel = client.delete(f"/posts/{publishing_post.id}", headers=auth_headers)
+    assert publishing_cancel.status_code == 409
+
+    published_cancel = client.delete(f"/posts/{published_post.id}", headers=auth_headers)
+    assert published_cancel.status_code == 409

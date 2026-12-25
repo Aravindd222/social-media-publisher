@@ -50,16 +50,62 @@ def override_get_db():
 app.dependency_overrides[get_db] = override_get_db
 
 
+class _FakePipeline:
+    def __init__(self, redis_client: "FakeRedis"):
+        self.redis_client = redis_client
+        self.commands: list[tuple] = []
+
+    def incr(self, key: str):
+        self.commands.append(("incr", key))
+        return self
+
+    def ttl(self, key: str):
+        self.commands.append(("ttl", key))
+        return self
+
+    def execute(self):
+        results = []
+        for cmd, key in self.commands:
+            if cmd == "incr":
+                results.append(self.redis_client.incr(key))
+            elif cmd == "ttl":
+                results.append(self.redis_client.ttl(key))
+        self.commands.clear()
+        return results
+
+
 class FakeRedis:
     def __init__(self):
         self.store: dict[str, str] = {}
+        self.ttls: dict[str, int] = {}
 
     def setex(self, key: str, time: int, value: str) -> bool:
         self.store[key] = value
+        self.ttls[key] = time
         return True
 
     def getdel(self, key: str) -> str | None:
+        self.ttls.pop(key, None)
         return self.store.pop(key, None)
+
+    def incr(self, key: str) -> int:
+        val = int(self.store.get(key, "0")) + 1
+        self.store[key] = str(val)
+        return val
+
+    def expire(self, key: str, time: int) -> bool:
+        if key in self.store:
+            self.ttls[key] = time
+            return True
+        return False
+
+    def ttl(self, key: str) -> int:
+        if key not in self.store:
+            return -2
+        return self.ttls.get(key, -1)
+
+    def pipeline(self) -> _FakePipeline:
+        return _FakePipeline(self)
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -88,7 +134,15 @@ def reset_tables():
 def fake_redis(monkeypatch):
     client = FakeRedis()
     monkeypatch.setattr("app.services.oauth_service.get_redis_client", lambda: client)
+    monkeypatch.setattr("app.services.rate_limit.get_redis_client", lambda: client)
     return client
+
+
+@pytest.fixture(autouse=True)
+def patch_task_sessions(monkeypatch):
+    monkeypatch.setattr("app.tasks.dispatcher.SessionLocal", TestingSessionLocal)
+    monkeypatch.setattr("app.tasks.linkedin.SessionLocal", TestingSessionLocal)
+    monkeypatch.setattr("app.tasks.instagram.SessionLocal", TestingSessionLocal)
 
 
 @pytest.fixture()
@@ -123,20 +177,13 @@ def auth_headers(client):
 
 @pytest.fixture()
 def mock_celery(monkeypatch):
-    mock_task_result = MagicMock()
-    mock_task_result.id = "mock-celery-task-id"
+    li_delay = MagicMock()
+    ig_delay = MagicMock()
 
-    li_apply = MagicMock(return_value=mock_task_result)
-    ig_apply = MagicMock(return_value=mock_task_result)
-    revoke_mock = MagicMock()
-
-    monkeypatch.setattr("app.routers.social.publish_linkedin_task.apply_async", li_apply)
-    monkeypatch.setattr("app.routers.social.publish_instagram_task.apply_async", ig_apply)
-    monkeypatch.setattr("app.routers.social.celery_app.control.revoke", revoke_mock)
-    monkeypatch.setattr("app.routers.post.celery_app.control.revoke", revoke_mock)
+    monkeypatch.setattr("app.tasks.dispatcher.publish_linkedin_task.delay", li_delay)
+    monkeypatch.setattr("app.tasks.dispatcher.publish_instagram_task.delay", ig_delay)
 
     return {
-        "linkedin_apply_async": li_apply,
-        "instagram_apply_async": ig_apply,
-        "revoke": revoke_mock,
+        "linkedin_delay": li_delay,
+        "instagram_delay": ig_delay,
     }

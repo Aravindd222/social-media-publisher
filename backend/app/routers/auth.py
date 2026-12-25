@@ -8,6 +8,7 @@ from jose import jwt, JWTError
 from datetime import datetime, timedelta
 from app.config import settings
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from app.services.rate_limit import rate_limit_auth
 
 router = APIRouter(prefix="/auth", tags=["Auth"])
 
@@ -28,7 +29,7 @@ def create_access_token(user_id: int):
     return jwt.encode(payload, settings.SECRET_KEY, algorithm="HS256")
 
 
-@router.post("/register")
+@router.post("/register", dependencies=[Depends(rate_limit_auth)])
 def register(data: RegisterRequest, db: Session = Depends(get_db)):
     if db.query(User).filter(User.email == data.email).first():
         raise HTTPException(status_code=400, detail="Email already exists")
@@ -39,7 +40,7 @@ def register(data: RegisterRequest, db: Session = Depends(get_db)):
     return {"message": "User registered"}
 
 
-@router.post("/login")
+@router.post("/login", dependencies=[Depends(rate_limit_auth)])
 def login(data: LoginRequest, db: Session = Depends(get_db)):
     user = db.query(User).filter(User.email == data.email).first()
     if not user or not verify_password(data.password, user.password_hash):

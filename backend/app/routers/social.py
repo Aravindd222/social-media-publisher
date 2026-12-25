@@ -2,11 +2,10 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 import urllib.parse
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Response, UploadFile
 from fastapi.responses import RedirectResponse
 from sqlalchemy.orm import Session
 
-from app.celery_app import celery_app
 from app.config import settings
 from app.database import get_db
 from app.models.post import Post
@@ -25,19 +24,55 @@ from app.services.oauth_service import (
     validate_instagram_credentials,
 )
 from app.services.publish_service import (
+    PermanentPublishError,
     create_media_container,
     publish_linkedin_with_image,
     publish_media,
     wait_for_container,
 )
+from app.services.rate_limit import enforce_publish_rate_limit
 from app.services.storage import save_image_and_get_url
-from app.tasks.instagram import publish_instagram_task
-from app.tasks.linkedin import publish_linkedin_task
 
 router = APIRouter(prefix="/social", tags=["Social"])
 
 
-@router.post("/connect/linkedin/init")
+def rate_limit_publish(response: Response, user=Depends(get_current_user)) -> None:
+    enforce_publish_rate_limit(user.id, response)
+
+
+def _check_idempotency(db: Session, user_id: int, idempotency_key: str | None):
+    if not idempotency_key:
+        return None
+    existing = (
+        db.query(Post)
+        .filter(Post.user_id == user_id, Post.idempotency_key == idempotency_key)
+        .first()
+    )
+    if not existing:
+        return None
+    if existing.status == "publishing":
+        raise HTTPException(status_code=409, detail="Request is already in progress")
+    if existing.status == "published":
+        return {
+            "status": "published",
+            "post_id": existing.id,
+            "external_post_id": existing.external_post_id,
+        }
+    if existing.status in ("scheduled", "queued", "retrying"):
+        return {
+            "status": "scheduled",
+            "post_id": existing.id,
+            "run_at": existing.scheduled_at,
+        }
+    if existing.status == "failed":
+        raise HTTPException(
+            status_code=502,
+            detail=existing.error_message or "Previous publish attempt failed",
+        )
+    raise HTTPException(status_code=409, detail=f"Post already exists with status '{existing.status}'")
+
+
+@router.post("/connect/linkedin/init", dependencies=[Depends(rate_limit_publish)])
 def init_linkedin_connect(user=Depends(get_current_user)):
     state = create_linkedin_oauth_state(user.id)
     auth_url = get_linkedin_auth_url(state)
@@ -142,13 +177,18 @@ def social_status(
     }
 
 
-@router.post("/publish")
+@router.post("/publish", dependencies=[Depends(rate_limit_publish)])
 def publish_post(
     content: str = Form(...),
     image: UploadFile | None = File(None),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     user=Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    cached = _check_idempotency(db, user.id, idempotency_key)
+    if cached is not None:
+        return cached
+
     account = (
         db.query(SocialAccount)
         .filter(
@@ -157,7 +197,6 @@ def publish_post(
         )
         .first()
     )
-
     if not account:
         raise HTTPException(status_code=400, detail="LinkedIn not connected")
 
@@ -167,19 +206,62 @@ def publish_post(
         raise HTTPException(status_code=401, detail=str(exc))
 
     image_url = save_image_and_get_url(image) if image else None
-    publish_linkedin_with_image(access_token, account.platform_user_id, content, image_url)
+    now = datetime.now(timezone.utc)
+    post = Post(
+        user_id=user.id,
+        platform="linkedin",
+        content=content,
+        media_url=image_url,
+        status="publishing",
+        locked_at=now,
+        idempotency_key=idempotency_key,
+    )
+    db.add(post)
+    db.commit()
+    db.refresh(post)
 
-    return {"status": "published"}
+    try:
+        external_post_id = publish_linkedin_with_image(
+            access_token, account.platform_user_id, content, image_url
+        )
+        post.status = "published"
+        post.published_at = datetime.now(timezone.utc)
+        post.external_post_id = external_post_id
+        post.locked_at = None
+        post.error_message = None
+        db.commit()
+        return {
+            "status": "published",
+            "post_id": post.id,
+            "external_post_id": external_post_id,
+        }
+    except PermanentPublishError as exc:
+        post.status = "failed"
+        post.error_message = str(exc)
+        post.locked_at = None
+        db.commit()
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        post.status = "failed"
+        post.error_message = str(exc)
+        post.locked_at = None
+        db.commit()
+        raise HTTPException(status_code=502, detail=str(exc))
 
 
-@router.post("/schedule/linkedin")
+@router.post("/schedule/linkedin", dependencies=[Depends(rate_limit_publish)])
 def schedule_linkedin_post(
     content: str = Form(...),
     scheduled_at: datetime = Form(...),
     image: UploadFile | None = File(None),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     user=Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    cached = _check_idempotency(db, user.id, idempotency_key)
+    if cached is not None:
+        return cached
+
     eta = scheduled_at.astimezone(timezone.utc)
     image_url = save_image_and_get_url(image) if image else None
 
@@ -190,20 +272,17 @@ def schedule_linkedin_post(
         media_url=image_url,
         scheduled_at=eta,
         status="scheduled",
+        celery_task_id=None,
+        idempotency_key=idempotency_key,
     )
-
     db.add(post)
     db.commit()
     db.refresh(post)
 
-    task = publish_linkedin_task.apply_async(args=[post.id], eta=eta)
-    post.celery_task_id = task.id
-    db.commit()
-
-    return {"status": "scheduled"}
+    return {"status": "scheduled", "post_id": post.id}
 
 
-@router.post("/connect/instagram")
+@router.post("/connect/instagram", dependencies=[Depends(rate_limit_publish)])
 def connect_instagram(
     data: InstagramConnectRequest,
     user=Depends(get_current_user),
@@ -241,13 +320,18 @@ def connect_instagram(
     return {"status": "instagram connected"}
 
 
-@router.post("/publish/instagram")
+@router.post("/publish/instagram", dependencies=[Depends(rate_limit_publish)])
 def publish_instagram(
     caption: str = Form(...),
     image: UploadFile = File(...),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     user=Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    cached = _check_idempotency(db, user.id, idempotency_key)
+    if cached is not None:
+        return cached
+
     account = (
         db.query(SocialAccount)
         .filter(
@@ -256,39 +340,82 @@ def publish_instagram(
         )
         .first()
     )
-
     if not account:
         raise HTTPException(status_code=400, detail="Instagram not connected")
 
     access_token = decrypt_token(account.access_token)
     image_url = save_image_and_get_url(image)
+    now = datetime.now(timezone.utc)
 
-    creation_id = create_media_container(
-        access_token=access_token,
-        ig_user_id=account.platform_user_id,
-        image_url=image_url,
-        caption=caption,
+    post = Post(
+        user_id=user.id,
+        platform="instagram",
+        content=caption,
+        media_url=image_url,
+        status="publishing",
+        locked_at=now,
+        idempotency_key=idempotency_key,
     )
+    db.add(post)
+    db.commit()
+    db.refresh(post)
 
-    wait_for_container(access_token, creation_id)
+    try:
+        creation_id = create_media_container(
+            access_token=access_token,
+            ig_user_id=account.platform_user_id,
+            image_url=image_url,
+            caption=caption,
+        )
+        post.ig_container_id = creation_id
+        db.commit()
 
-    publish_media(
-        access_token=access_token,
-        ig_user_id=account.platform_user_id,
-        creation_id=creation_id,
-    )
+        wait_for_container(access_token, creation_id)
 
-    return {"status": "published"}
+        external_post_id = publish_media(
+            access_token=access_token,
+            ig_user_id=account.platform_user_id,
+            creation_id=creation_id,
+        )
+
+        post.status = "published"
+        post.published_at = datetime.now(timezone.utc)
+        post.external_post_id = external_post_id
+        post.locked_at = None
+        post.error_message = None
+        db.commit()
+        return {
+            "status": "published",
+            "post_id": post.id,
+            "external_post_id": external_post_id,
+        }
+    except PermanentPublishError as exc:
+        post.status = "failed"
+        post.error_message = str(exc)
+        post.locked_at = None
+        db.commit()
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        post.status = "failed"
+        post.error_message = str(exc)
+        post.locked_at = None
+        db.commit()
+        raise HTTPException(status_code=502, detail=str(exc))
 
 
-@router.post("/schedule/instagram")
+@router.post("/schedule/instagram", dependencies=[Depends(rate_limit_publish)])
 def schedule_instagram_post(
     caption: str = Form(...),
     scheduled_at: datetime = Form(...),
     image: UploadFile = File(...),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     user=Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    cached = _check_idempotency(db, user.id, idempotency_key)
+    if cached is not None:
+        return cached
+
     account = (
         db.query(SocialAccount)
         .filter(
@@ -297,7 +424,6 @@ def schedule_instagram_post(
         )
         .first()
     )
-
     if not account:
         raise HTTPException(status_code=400, detail="Instagram not connected")
 
@@ -312,20 +438,16 @@ def schedule_instagram_post(
         scheduled_at=eta,
         status="scheduled",
         celery_task_id=None,
+        idempotency_key=idempotency_key,
     )
-
     db.add(post)
     db.commit()
     db.refresh(post)
 
-    task = publish_instagram_task.apply_async(args=[post.id], eta=eta)
-    post.celery_task_id = task.id
-    db.commit()
-
-    return {"status": "scheduled", "run_at": eta}
+    return {"status": "scheduled", "post_id": post.id, "run_at": eta}
 
 
-@router.put("/{post_id}")
+@router.put("/{post_id}", dependencies=[Depends(rate_limit_publish)])
 def edit_scheduled_post(
     post_id: int,
     content: str = Form(...),
@@ -346,36 +468,54 @@ def edit_scheduled_post(
     if not post:
         raise HTTPException(status_code=404, detail="Post not found")
 
-    if post.status != "scheduled":
-        raise HTTPException(status_code=400, detail="Only scheduled posts can be edited")
+    if post.status in ("publishing", "published"):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot edit post in '{post.status}' state",
+        )
 
-    if post.celery_task_id:
-        celery_app.control.revoke(post.celery_task_id)
+    if post.status not in ("scheduled", "retrying"):
+        raise HTTPException(
+            status_code=400,
+            detail="Only scheduled or retrying posts can be edited",
+        )
 
-    if image:
-        new_image_url = save_image_and_get_url(image)
-        post.media_url = new_image_url
-
-    eta = scheduled_at.astimezone(timezone.utc)
-
-    post.content = content
-    post.scheduled_at = eta
-    post.status = "scheduled"
-
-    if post.platform == "linkedin":
-        task = publish_linkedin_task.apply_async(args=[post.id], eta=eta)
-    elif post.platform == "instagram":
-        task = publish_instagram_task.apply_async(args=[post.id], eta=eta)
-    else:
+    if post.platform not in ("linkedin", "instagram"):
         raise HTTPException(status_code=400, detail="Unsupported platform")
 
-    post.celery_task_id = task.id
+    new_media_url = save_image_and_get_url(image) if image else post.media_url
+    eta = scheduled_at.astimezone(timezone.utc)
+
+    updated = (
+        db.query(Post)
+        .filter(
+            Post.id == post_id,
+            Post.user_id == user.id,
+            Post.status.in_(["scheduled", "retrying"]),
+        )
+        .update(
+            {
+                "content": content,
+                "media_url": new_media_url,
+                "scheduled_at": eta,
+                "status": "scheduled",
+                "retry_count": 0,
+                "next_retry_at": None,
+                "locked_at": None,
+                "error_message": None,
+            },
+            synchronize_session=False,
+        )
+    )
     db.commit()
+
+    if updated == 0:
+        raise HTTPException(status_code=409, detail="Post state changed concurrently")
 
     return {
         "status": "rescheduled",
         "post_id": post.id,
-        "new_media_url": post.media_url,
+        "new_media_url": new_media_url,
     }
 
 

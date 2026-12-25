@@ -1,9 +1,11 @@
-from pydantic import BaseModel
 from datetime import datetime
-from typing import Optional
+from typing import Literal, Optional
+
+from pydantic import BaseModel
+
 
 class PublishRequest(BaseModel):
-    platform: str
+    platform: Literal["linkedin", "instagram"]
     content: str
     media_url: Optional[str] = None
     scheduled_at: Optional[datetime] = None

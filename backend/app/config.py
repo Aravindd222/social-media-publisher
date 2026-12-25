@@ -20,6 +20,19 @@ class Settings(BaseSettings):
 
     REDIS_BROKER_URL: str
 
+    DISPATCH_POLL_INTERVAL_SECONDS: int = 15
+    DISPATCH_BATCH_SIZE: int = 50
+    DISPATCH_LEASE_TIMEOUT_SECONDS: int = 300
+    RETRY_BACKOFF_BASE_SECONDS: int = 30
+    RETRY_BACKOFF_MAX_SECONDS: int = 900
+
+    RATE_LIMIT_ENABLED: bool = True
+    RATE_LIMIT_AUTH_LIMIT: int = 10
+    RATE_LIMIT_PUBLISH_LIMIT: int = 30
+    RATE_LIMIT_WINDOW_SECONDS: int = 60
+    TRUST_PROXY_HEADERS: bool = False
+    MAX_UPLOAD_BYTES: int = 10 * 1024 * 1024
+
     @property
     def LINKEDIN_REDIRECT_URI(self) -> str:
         return f"{self.BACKEND_URL}/social/callback/linkedin"
