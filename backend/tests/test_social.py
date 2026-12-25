@@ -1,8 +1,41 @@
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
+import urllib.parse
+
+import pytest
+
+from app.models.social_account import SocialAccount
+from app.models.user import User
+from app.services.crypto import decrypt_token, encrypt_token
+from app.services.oauth_service import ReauthRequiredError, ensure_valid_token
 
 
-def test_social_status_and_instagram_connect_disconnect(client, auth_headers):
+def _connect_linkedin_via_oauth(client, auth_headers, monkeypatch):
+    init_res = client.post("/social/connect/linkedin/init", headers=auth_headers)
+    assert init_res.status_code == 200
+    auth_url = init_res.json()["auth_url"]
+    parsed = urllib.parse.urlparse(auth_url)
+    state = urllib.parse.parse_qs(parsed.query)["state"][0]
+
+    monkeypatch.setattr(
+        "app.routers.social.exchange_code_for_token",
+        lambda code: {
+            "access_token": "li-access-token",
+            "expires_in": 3600,
+            "refresh_token": "li-refresh-token",
+        },
+    )
+    monkeypatch.setattr("app.routers.social.get_linkedin_profile_id", lambda tok: "li-user-123")
+
+    cb_res = client.get(
+        f"/social/callback/linkedin?code=auth-code&state={state}",
+        follow_redirects=False,
+    )
+    assert cb_res.status_code == 303
+    return state
+
+
+def test_social_status_and_instagram_connect_validation(client, auth_headers, db_session, monkeypatch):
     status_res = client.get("/social/status", headers=auth_headers)
     assert status_res.status_code == 200
     assert status_res.json() == {
@@ -10,6 +43,24 @@ def test_social_status_and_instagram_connect_disconnect(client, auth_headers):
         "instagram_connected": False,
     }
 
+    # Invalid Instagram credentials rejected before DB write
+    monkeypatch.setattr(
+        "app.routers.social.validate_instagram_credentials",
+        MagicMock(side_effect=ValueError("Invalid Instagram credentials")),
+    )
+    bad_conn = client.post(
+        "/social/connect/instagram",
+        headers=auth_headers,
+        json={"access_token": "bad-token", "ig_user_id": "bad-id"},
+    )
+    assert bad_conn.status_code == 400
+    assert db_session.query(SocialAccount).count() == 0
+
+    # Valid Instagram credentials encrypted at rest
+    monkeypatch.setattr(
+        "app.routers.social.validate_instagram_credentials",
+        lambda access_token, ig_user_id: None,
+    )
     conn_res = client.post(
         "/social/connect/instagram",
         headers=auth_headers,
@@ -17,6 +68,11 @@ def test_social_status_and_instagram_connect_disconnect(client, auth_headers):
     )
     assert conn_res.status_code == 200
     assert conn_res.json() == {"status": "instagram connected"}
+
+    stored = db_session.query(SocialAccount).filter(SocialAccount.platform == "instagram").first()
+    assert stored is not None
+    assert stored.access_token != "ig-token"
+    assert decrypt_token(stored.access_token) == "ig-token"
 
     status_after = client.get("/social/status", headers=auth_headers)
     assert status_after.json()["instagram_connected"] is True
@@ -26,35 +82,84 @@ def test_social_status_and_instagram_connect_disconnect(client, auth_headers):
     assert del_res.json() == {"status": "instagram disconnected"}
 
 
-def test_linkedin_oauth_connect_and_callback(client, auth_headers, monkeypatch):
-    token = auth_headers["Authorization"].split(" ")[1]
+def test_linkedin_oauth_init_callback_encryption_and_replay_protection(
+    client, auth_headers, db_session, monkeypatch
+):
+    unauth_init = client.post("/social/connect/linkedin/init")
+    assert unauth_init.status_code in (401, 403)
 
-    connect_res = client.get(
-        f"/social/connect/linkedin?token={token}",
-        follow_redirects=False,
-    )
-    assert connect_res.status_code in (302, 307)
-    assert "linkedin.com/oauth/v2/authorization" in connect_res.headers["location"]
+    state = _connect_linkedin_via_oauth(client, auth_headers, monkeypatch)
 
-    monkeypatch.setattr("app.routers.social.exchange_code_for_token", lambda code: "li-access-token")
-    monkeypatch.setattr("app.routers.social.get_linkedin_profile_id", lambda tok: "li-user-123")
-
-    cb_res = client.get(
-        f"/social/callback/linkedin?code=auth-code&state={token}",
-        follow_redirects=False,
-    )
-    assert cb_res.status_code == 303
-    assert cb_res.headers["location"] == "http://localhost:5173/settings"
+    stored = db_session.query(SocialAccount).filter(SocialAccount.platform == "linkedin").first()
+    assert stored is not None
+    assert stored.access_token != "li-access-token"
+    assert stored.refresh_token != "li-refresh-token"
+    assert decrypt_token(stored.access_token) == "li-access-token"
+    assert decrypt_token(stored.refresh_token) == "li-refresh-token"
+    assert stored.expires_at is not None
 
     status_res = client.get("/social/status", headers=auth_headers)
     assert status_res.json()["linkedin_connected"] is True
 
+    # Replaying the same state must fail because GETDEL consumed it
+    replay_res = client.get(
+        f"/social/callback/linkedin?code=auth-code&state={state}",
+        follow_redirects=False,
+    )
+    assert replay_res.status_code == 400
+    assert replay_res.json()["detail"] == "Invalid or expired OAuth state"
+
+
+def test_ensure_valid_token_refresh_and_missing_refresh_token_fast_fail(
+    client, auth_headers, db_session, monkeypatch
+):
+    user = db_session.query(User).filter(User.email == "testuser@example.com").first()
+
+    # Case 1: Expired token without refresh_token -> fast fail
+    no_refresh_account = SocialAccount(
+        user_id=user.id,
+        platform="linkedin",
+        platform_user_id="li-1",
+        access_token=encrypt_token("old-access"),
+        refresh_token=None,
+        expires_at=datetime.now(timezone.utc) - timedelta(minutes=10),
+    )
+    db_session.add(no_refresh_account)
+    db_session.commit()
+    db_session.refresh(no_refresh_account)
+
+    with pytest.raises(ReauthRequiredError):
+        ensure_valid_token(no_refresh_account, db_session)
+
+    pub_res = client.post(
+        "/social/publish",
+        headers=auth_headers,
+        data={"content": "Should fail fast"},
+    )
+    assert pub_res.status_code == 401
+
+    # Case 2: Expired token with refresh_token -> refreshes and re-encrypts
+    no_refresh_account.refresh_token = encrypt_token("valid-refresh-token")
+    db_session.commit()
+
+    monkeypatch.setattr(
+        "app.services.oauth_service.refresh_linkedin_access_token",
+        lambda rt: {
+            "access_token": "new-access-token",
+            "refresh_token": "new-refresh-token",
+            "expires_in": 3600,
+        },
+    )
+
+    refreshed = ensure_valid_token(no_refresh_account, db_session)
+    assert refreshed == "new-access-token"
+    db_session.refresh(no_refresh_account)
+    assert decrypt_token(no_refresh_account.access_token) == "new-access-token"
+    assert decrypt_token(no_refresh_account.refresh_token) == "new-refresh-token"
+
 
 def test_linkedin_publish_schedule_and_reschedule(client, auth_headers, monkeypatch, mock_celery):
-    monkeypatch.setattr("app.routers.social.exchange_code_for_token", lambda code: "li-access-token")
-    monkeypatch.setattr("app.routers.social.get_linkedin_profile_id", lambda tok: "li-user-123")
-    token = auth_headers["Authorization"].split(" ")[1]
-    client.get(f"/social/callback/linkedin?code=ok&state={token}", follow_redirects=False)
+    _connect_linkedin_via_oauth(client, auth_headers, monkeypatch)
 
     publish_mock = MagicMock()
     monkeypatch.setattr("app.routers.social.publish_linkedin_with_image", publish_mock)
@@ -94,6 +199,10 @@ def test_linkedin_publish_schedule_and_reschedule(client, auth_headers, monkeypa
 
 
 def test_instagram_publish_and_schedule(client, auth_headers, monkeypatch, mock_celery):
+    monkeypatch.setattr(
+        "app.routers.social.validate_instagram_credentials",
+        lambda access_token, ig_user_id: None,
+    )
     client.post(
         "/social/connect/instagram",
         headers=auth_headers,

@@ -22,6 +22,11 @@ export async function publishInstagram(formData) {
   return res.data;
 }
 
+export async function initLinkedInOAuth() {
+  const res = await API.post("/social/connect/linkedin/init");
+  return res.data;
+}
+
 export async function deleteSocialAccount(platform) {
   const res = await API.delete(`/social/account/${platform}`);
   return res.data;

@@ -5,9 +5,7 @@ import {
   XMarkIcon,
   CheckIcon
 } from "@heroicons/react/24/outline";
-import { connectInstagram } from "../api/social";
-import { getSocialStatus } from "../api/posts";
-import { deleteSocialAccount } from "../api/social";
+import { connectInstagram, deleteSocialAccount, initLinkedInOAuth } from "../api/social";
 
 export default function Settings() {
 
@@ -49,14 +47,13 @@ export default function Settings() {
   /*
   LINKEDIN CONNECT
   */
-  function connectLinkedIn() {
-
-    const token = localStorage.getItem("token") || "http://localhost:8000";
-    const API_URL = import.meta.env.VITE_API_URL; 
-
-    window.location.href =
-      `${API_URL}/social/connect/linkedin?token=${token}`;
-
+  async function connectLinkedIn() {
+    try {
+      const { auth_url } = await initLinkedInOAuth();
+      window.location.href = auth_url;
+    } catch {
+      alert("Failed to initialize LinkedIn connection");
+    }
   }
   
 

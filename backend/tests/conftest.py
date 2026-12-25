@@ -2,13 +2,13 @@ import os
 import tempfile
 from unittest.mock import MagicMock
 
+from cryptography.fernet import Fernet
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-# Create an isolated temporary SQLite database before importing app modules
-# because app.main runs Base.metadata.create_all(bind=engine) at import time.
+# Create an isolated temporary SQLite database before importing app modules.
 _db_fd, _db_path = tempfile.mkstemp(prefix="test_social_publisher_", suffix=".db")
 os.close(_db_fd)
 TEST_DATABASE_URL = f"sqlite:///{_db_path}"
@@ -17,6 +17,8 @@ TEST_DATABASE_URL = f"sqlite:///{_db_path}"
 os.environ["DATABASE_URL"] = TEST_DATABASE_URL
 os.environ["SECRET_KEY"] = "test-secret-key-not-for-production"
 os.environ["ACCESS_TOKEN_EXPIRE_MINUTES"] = "60"
+os.environ["TOKEN_ENCRYPTION_KEY"] = Fernet.generate_key().decode("utf-8")
+os.environ["CORS_ORIGINS"] = "http://localhost:5173"
 os.environ["LINKEDIN_CLIENT_ID"] = "test-linkedin-client-id"
 os.environ["LINKEDIN_CLIENT_SECRET"] = "test-linkedin-client-secret"
 os.environ["BACKEND_URL"] = "http://testserver"
@@ -26,6 +28,7 @@ os.environ["CLOUDINARY_API_KEY"] = "test-key"
 os.environ["CLOUDINARY_API_SECRET"] = "test-secret"
 os.environ["REDIS_BROKER_URL"] = "redis://localhost:6379/15"
 
+import app.models  # noqa: E402, F401
 from app.database import Base, get_db  # noqa: E402
 from app.main import app  # noqa: E402
 
@@ -45,6 +48,18 @@ def override_get_db():
 
 
 app.dependency_overrides[get_db] = override_get_db
+
+
+class FakeRedis:
+    def __init__(self):
+        self.store: dict[str, str] = {}
+
+    def setex(self, key: str, time: int, value: str) -> bool:
+        self.store[key] = value
+        return True
+
+    def getdel(self, key: str) -> str | None:
+        return self.store.pop(key, None)
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -67,6 +82,13 @@ def reset_tables():
     Base.metadata.drop_all(bind=test_engine)
     Base.metadata.create_all(bind=test_engine)
     yield
+
+
+@pytest.fixture(autouse=True)
+def fake_redis(monkeypatch):
+    client = FakeRedis()
+    monkeypatch.setattr("app.services.oauth_service.get_redis_client", lambda: client)
+    return client
 
 
 @pytest.fixture()

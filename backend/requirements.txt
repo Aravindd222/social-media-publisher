@@ -9,6 +9,7 @@ alembic
 
 # Authentication & Security
 python-jose
+cryptography
 bcrypt==3.2.2
 passlib[bcrypt]==1.7.4
 
