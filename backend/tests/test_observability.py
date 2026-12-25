@@ -102,6 +102,7 @@ def test_metrics_endpoint_exposes_normalized_prometheus_output(client):
     body = res.text
     assert "http_requests_total" in body
     assert "stale_publishing_posts" in body
+    assert "posts_by_status" in body
     assert "/posts/999999" not in body
 
 

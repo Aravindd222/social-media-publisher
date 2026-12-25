@@ -1,3 +1,13 @@
+from app.routers.auth import hash_password, verify_password
+
+
+def test_passlib_bcrypt_compatibility():
+    hashed = hash_password("compat-check-123")
+    assert hashed != "compat-check-123"
+    assert verify_password("compat-check-123", hashed) is True
+    assert verify_password("wrong", hashed) is False
+
+
 def test_health_check(client):
     res = client.get("/")
     assert res.status_code == 200

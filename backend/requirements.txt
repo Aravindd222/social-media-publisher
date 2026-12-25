@@ -1,34 +1,34 @@
 # Web framework
-fastapi
-uvicorn[standard]
+fastapi==0.128.0
+uvicorn[standard]==0.40.0
 
 # Database
-sqlalchemy
-psycopg2-binary
-alembic
+SQLAlchemy==2.0.45
+psycopg2-binary==2.9.11
+alembic==1.18.1
 
 # Authentication & Security
-python-jose
-cryptography
+python-jose==3.5.0
+cryptography==51.0.1
 bcrypt==3.2.2
 passlib[bcrypt]==1.7.4
 
 # Environment variables
-python-dotenv
+python-dotenv==1.2.1
 
 # HTTP & OAuth
-requests
+requests==2.32.5
 
 # File uploads
-python-multipart
+python-multipart==0.0.21
 
-# Background jobs (future / optional but aligned with project)
-celery
-redis
+# Background jobs
+celery==5.6.2
+redis==7.1.0
 
-pydantic
-pydantic-settings
+pydantic==2.12.5
+pydantic-settings==2.12.0
 
-cloudinary
-email-validator
-prometheus-client
+cloudinary==1.44.1
+email-validator==2.3.0
+prometheus-client==0.27.0
