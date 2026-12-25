@@ -33,6 +33,12 @@ class Settings(BaseSettings):
     TRUST_PROXY_HEADERS: bool = False
     MAX_UPLOAD_BYTES: int = 10 * 1024 * 1024
 
+    LOG_LEVEL: str = "INFO"
+    LOG_FORMAT: str = "json"
+    METRICS_ENABLED: bool = True
+    STALE_PUBLISHING_MINUTES: int = 15
+    HEALTHCHECK_TIMEOUT_SECONDS: int = 2
+
     @property
     def LINKEDIN_REDIRECT_URI(self) -> str:
         return f"{self.BACKEND_URL}/social/callback/linkedin"

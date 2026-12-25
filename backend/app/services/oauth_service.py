@@ -23,7 +23,12 @@ class ReauthRequiredError(Exception):
 
 
 def get_redis_client() -> redis.Redis:
-    return redis.Redis.from_url(settings.REDIS_BROKER_URL, decode_responses=True)
+    return redis.Redis.from_url(
+        settings.REDIS_BROKER_URL,
+        decode_responses=True,
+        socket_connect_timeout=settings.HEALTHCHECK_TIMEOUT_SECONDS,
+        socket_timeout=settings.HEALTHCHECK_TIMEOUT_SECONDS,
+    )
 
 
 def create_linkedin_oauth_state(user_id: int) -> str:

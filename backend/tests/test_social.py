@@ -256,7 +256,7 @@ def test_instagram_publish_and_schedule(client, auth_headers, db_session, monkey
         "/social/publish/instagram",
         headers=auth_headers,
         data={"caption": "Hello IG!"},
-        files={"image": ("photo.jpg", b"fake-image-bytes", "image/jpeg")},
+        files={"image": ("photo.jpg", b"\xff\xd8\xff\xe0fake-jpeg-bytes", "image/jpeg")},
     )
     assert pub_res.status_code == 200
     assert pub_res.json()["status"] == "published"
@@ -272,7 +272,7 @@ def test_instagram_publish_and_schedule(client, auth_headers, db_session, monkey
         "/social/schedule/instagram",
         headers=auth_headers,
         data={"caption": "Scheduled IG", "scheduled_at": eta},
-        files={"image": ("photo.jpg", b"fake-image-bytes", "image/jpeg")},
+        files={"image": ("photo.jpg", b"\xff\xd8\xff\xe0fake-jpeg-bytes", "image/jpeg")},
     )
     assert sched_res.status_code == 200
     assert sched_res.json()["status"] == "scheduled"

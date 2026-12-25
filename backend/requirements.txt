@@ -31,3 +31,4 @@ pydantic-settings
 
 cloudinary
 email-validator
+prometheus-client

@@ -1,6 +1,13 @@
 from celery import Celery
+from celery.signals import setup_logging
 
 from app.config import settings
+from app.logging_config import configure_logging
+
+
+@setup_logging.connect
+def _configure_celery_logging(**kwargs):
+    configure_logging()
 
 celery_app = Celery(
     "social_publisher",

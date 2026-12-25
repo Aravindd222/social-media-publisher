@@ -1,9 +1,12 @@
 from datetime import datetime, timedelta, timezone
+import logging
 import random
 
 from app.celery_app import celery_app
 from app.config import settings
 from app.database import SessionLocal
+from app.logging_config import bind_log_context, reset_log_context
+from app.metrics import PUBLISH_OUTCOMES_TOTAL
 from app.models.post import Post
 from app.models.social_account import SocialAccount
 from app.services.oauth_service import ReauthRequiredError, ensure_valid_token
@@ -13,6 +16,8 @@ from app.services.publish_service import (
     RetryablePublishError,
     publish_linkedin_with_image,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def _compute_backoff_seconds(retry_count: int, retry_after_seconds: int | None = None) -> int:
@@ -24,8 +29,13 @@ def _compute_backoff_seconds(retry_count: int, retry_after_seconds: int | None =
     return capped + jitter
 
 
-@celery_app.task(name="app.tasks.linkedin.publish_linkedin_task")
-def publish_linkedin_task(post_id: int) -> None:
+@celery_app.task(name="app.tasks.linkedin.publish_linkedin_task", bind=True)
+def publish_linkedin_task(self, post_id: int) -> None:
+    tokens = bind_log_context(
+        task_id=getattr(self.request, "id", None),
+        post_id=post_id,
+        platform="linkedin",
+    )
     db = SessionLocal()
     now = datetime.now(timezone.utc)
 
@@ -75,8 +85,10 @@ def publish_linkedin_task(post_id: int) -> None:
         post.locked_at = None
         post.error_message = None
         db.commit()
+        PUBLISH_OUTCOMES_TOTAL.labels(platform="linkedin", outcome="published").inc()
+        logger.info("Published LinkedIn post", extra={"event": "publish_succeeded"})
 
-    except (PermanentPublishError, ReauthRequiredError, AmbiguousPublishError) as exc:
+    except AmbiguousPublishError as exc:
         db.rollback()
         post = db.query(Post).filter(Post.id == post_id).first()
         if post is not None:
@@ -84,6 +96,19 @@ def publish_linkedin_task(post_id: int) -> None:
             post.locked_at = None
             post.error_message = str(exc)
             db.commit()
+        PUBLISH_OUTCOMES_TOTAL.labels(platform="linkedin", outcome="ambiguous").inc()
+        logger.error("Ambiguous LinkedIn publish outcome: %s", exc, extra={"event": "publish_ambiguous"})
+
+    except (PermanentPublishError, ReauthRequiredError) as exc:
+        db.rollback()
+        post = db.query(Post).filter(Post.id == post_id).first()
+        if post is not None:
+            post.status = "failed"
+            post.locked_at = None
+            post.error_message = str(exc)
+            db.commit()
+        PUBLISH_OUTCOMES_TOTAL.labels(platform="linkedin", outcome="failed").inc()
+        logger.warning("Permanent LinkedIn publish failure: %s", exc, extra={"event": "publish_failed"})
 
     except RetryablePublishError as exc:
         db.rollback()
@@ -96,10 +121,14 @@ def publish_linkedin_task(post_id: int) -> None:
                 post.next_retry_at = datetime.now(timezone.utc) + timedelta(seconds=delay)
                 post.locked_at = None
                 post.error_message = str(exc)
+                PUBLISH_OUTCOMES_TOTAL.labels(platform="linkedin", outcome="retrying").inc()
+                logger.warning("Retryable LinkedIn publish failure; scheduled retry: %s", exc, extra={"event": "publish_retrying"})
             else:
                 post.status = "failed"
                 post.locked_at = None
                 post.error_message = str(exc)
+                PUBLISH_OUTCOMES_TOTAL.labels(platform="linkedin", outcome="failed").inc()
+                logger.error("LinkedIn publish retries exhausted: %s", exc, extra={"event": "publish_failed"})
             db.commit()
 
     except Exception as exc:
@@ -113,11 +142,15 @@ def publish_linkedin_task(post_id: int) -> None:
                 post.next_retry_at = datetime.now(timezone.utc) + timedelta(seconds=delay)
                 post.locked_at = None
                 post.error_message = str(exc)
+                PUBLISH_OUTCOMES_TOTAL.labels(platform="linkedin", outcome="retrying").inc()
             else:
                 post.status = "failed"
                 post.locked_at = None
                 post.error_message = str(exc)
+                PUBLISH_OUTCOMES_TOTAL.labels(platform="linkedin", outcome="failed").inc()
             db.commit()
+        logger.exception("Unexpected LinkedIn publish error", extra={"event": "publish_error"})
 
     finally:
         db.close()
+        reset_log_context(tokens)

@@ -91,7 +91,7 @@ def test_media_service_sanitizes_path_traversal_and_enforces_limits(tmp_path, mo
     # Valid image with traversal filename gets UUID name strictly inside tmp_path
     ok_img = UploadFile(
         filename="../../pic.png",
-        file=BytesIO(b"validpng"),
+        file=BytesIO(b"\x89PNG\r\n\x1a\nvalid"),
         headers={"content-type": "image/png"},
     )
     saved_path = Path(save_media(ok_img))
@@ -128,8 +128,18 @@ def test_storage_validates_type_and_size_before_cloudinary_upload(monkeypatch):
 
     valid = UploadFile(
         filename="photo.jpg",
-        file=BytesIO(b"abc"),
+        file=BytesIO(b"\xff\xd8\xff\xe0ok"),
         headers={"content-type": "image/jpeg"},
     )
     assert save_image_and_get_url(valid) == "https://res.cloudinary.com/test/ok.jpg"
     upload_mock.assert_called_once()
+
+    # Spoofed extension/MIME with non-image magic bytes is rejected
+    spoofed = UploadFile(
+        filename="evil.jpg",
+        file=BytesIO(b"not-a-jpg"),
+        headers={"content-type": "image/jpeg"},
+    )
+    with pytest.raises(HTTPException) as exc_spoof:
+        save_image_and_get_url(spoofed)
+    assert exc_spoof.value.status_code == 400

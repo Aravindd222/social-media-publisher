@@ -1,18 +1,23 @@
 from datetime import datetime, timedelta, timezone
+import logging
 
 from sqlalchemy import and_, or_
 
 from app.celery_app import celery_app
 from app.config import settings
 from app.database import SessionLocal
+from app.logging_config import bind_log_context, reset_log_context
 from app.models.post import Post
 from app.tasks.instagram import publish_instagram_task
 from app.tasks.linkedin import publish_linkedin_task
 
+logger = logging.getLogger(__name__)
 
-@celery_app.task(name="app.tasks.dispatcher.dispatch_due_posts")
-def dispatch_due_posts() -> int:
+
+@celery_app.task(name="app.tasks.dispatcher.dispatch_due_posts", bind=True)
+def dispatch_due_posts(self) -> int:
     """Poll DB for due scheduled/retrying posts or stale queued leases and enqueue them."""
+    tokens = bind_log_context(task_id=getattr(self.request, "id", None))
     db = SessionLocal()
     now = datetime.now(timezone.utc)
     lease_cutoff = now - timedelta(seconds=settings.DISPATCH_LEASE_TIMEOUT_SECONDS)
@@ -54,9 +59,16 @@ def dispatch_due_posts() -> int:
                 publish_instagram_task.delay(post_id)
                 dispatched_count += 1
 
+        if dispatched_count:
+            logger.info(
+                "Dispatched %d due posts",
+                dispatched_count,
+                extra={"event": "posts_dispatched", "count": dispatched_count},
+            )
         return dispatched_count
     except Exception:
         db.rollback()
         raise
     finally:
         db.close()
+        reset_log_context(tokens)

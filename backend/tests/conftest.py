@@ -107,6 +107,9 @@ class FakeRedis:
     def pipeline(self) -> _FakePipeline:
         return _FakePipeline(self)
 
+    def ping(self) -> bool:
+        return True
+
 
 @pytest.fixture(scope="session", autouse=True)
 def cleanup_test_db():
@@ -135,6 +138,7 @@ def fake_redis(monkeypatch):
     client = FakeRedis()
     monkeypatch.setattr("app.services.oauth_service.get_redis_client", lambda: client)
     monkeypatch.setattr("app.services.rate_limit.get_redis_client", lambda: client)
+    monkeypatch.setattr("app.routers.health.get_redis_client", lambda: client)
     return client
 
 
