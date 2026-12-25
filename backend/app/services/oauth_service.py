@@ -113,6 +113,8 @@ def ensure_valid_token(account: SocialAccount, db: Session) -> str:
         return access_token
 
     if not account.refresh_token:
+        account.needs_reconnect = True
+        db.commit()
         raise ReauthRequiredError(
             f"{account.platform} token expired and no refresh token is available. Please reconnect."
         )
@@ -121,12 +123,15 @@ def ensure_valid_token(account: SocialAccount, db: Session) -> str:
     try:
         token_data = refresh_linkedin_access_token(decrypted_refresh)
     except requests.RequestException as exc:
+        account.needs_reconnect = True
+        db.commit()
         raise ReauthRequiredError(
             f"{account.platform} token refresh failed. Please reconnect."
         ) from exc
 
     new_access = token_data["access_token"]
     account.access_token = encrypt_token(new_access)
+    account.needs_reconnect = False
     if token_data.get("refresh_token"):
         account.refresh_token = encrypt_token(token_data["refresh_token"])
     if token_data.get("expires_in"):

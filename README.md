@@ -112,3 +112,30 @@ TEST_POSTGRES_URL=postgresql://postgres:yourpassword@localhost:5432/social_publi
   - `frontend-lint-and-build`: ESLint (`npm run lint`) and Vite production build (`npm run build`).
   - `docker-verify`: Verifies no `.env` files are tracked in Git, validates `docker compose config --quiet`, and builds `backend` and `frontend` Docker images.
 - **CD (`.github/workflows/cd.yml`)**: Manual `workflow_dispatch` workflow to build and push tagged `backend` and `frontend` images to Docker Hub using `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` secrets.
+
+---
+
+## 6. Architecture & Reliability Tradeoffs
+
+```mermaid
+flowchart LR
+    UI["React + Nginx (frontend)"] --> API["FastAPI (backend)"]
+    API --> PG["PostgreSQL 15"]
+    API --> RD["Redis 7 (Rate Limit & OAuth Nonces)"]
+    Beat["Celery Beat (1 replica, FOR UPDATE SKIP LOCKED)"] --> PG
+    Beat --> RD
+    RD --> Worker["Celery Worker"]
+    Worker --> PG
+    Worker --> LI["LinkedIn API"]
+    Worker --> IG["Instagram Graph API"]
+    Worker --> CL["Cloudinary"]
+```
+
+### Reliability & Architecture Tradeoffs
+
+- **DB-polling Beat dispatcher (`FOR UPDATE SKIP LOCKED`) vs. Celery `apply_async(eta=...)`**: Long-horizon `eta` tasks in Redis are vulnerable to `visibility_timeout` redelivery and difficult to cancel/reschedule cleanly. Polling PostgreSQL every 15s with `SKIP LOCKED` keeps DB state as the single source of truth.
+- **Fast-fail on `AmbiguousPublishError`**: A read timeout on a non-idempotent publish `POST` means the platform may already have accepted the post. Marking it `failed` for manual review avoids duplicate posts.
+- **`MultiFernet` key rotation**: `TOKEN_ENCRYPTION_KEY` accepts comma-separated Fernet keys (first key encrypts; any listed key decrypts), enabling zero-downtime key rotation:
+  1. Prepend the new key: `TOKEN_ENCRYPTION_KEY=<new_key>,<old_key>` and restart services.
+  2. Run `python -m app.scripts.encrypt_tokens --rotate --dry-run` then `python -m app.scripts.encrypt_tokens --rotate`.
+  3. Remove `<old_key>` from `TOKEN_ENCRYPTION_KEY` and restart.

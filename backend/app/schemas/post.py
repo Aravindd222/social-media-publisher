@@ -18,3 +18,13 @@ class InstagramConnectRequest(BaseModel):
 class InstagramPublishRequest(BaseModel):
     caption: str
     scheduled_at: datetime | None = None
+
+
+class RetryPostRequest(BaseModel):
+    confirm_not_published: bool = False
+
+
+class ResolvePostRequest(BaseModel):
+    action: Literal["mark_published", "mark_failed"]
+    external_post_id: Optional[str] = None
+    note: Optional[str] = None

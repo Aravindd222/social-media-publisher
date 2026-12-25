@@ -79,6 +79,13 @@ class FakeRedis:
         self.store: dict[str, str] = {}
         self.ttls: dict[str, int] = {}
 
+    def get(self, key: str) -> str | None:
+        return self.store.get(key)
+
+    def delete(self, key: str) -> int:
+        self.ttls.pop(key, None)
+        return 1 if self.store.pop(key, None) is not None else 0
+
     def setex(self, key: str, time: int, value: str) -> bool:
         self.store[key] = value
         self.ttls[key] = time
@@ -139,6 +146,7 @@ def fake_redis(monkeypatch):
     monkeypatch.setattr("app.services.oauth_service.get_redis_client", lambda: client)
     monkeypatch.setattr("app.services.rate_limit.get_redis_client", lambda: client)
     monkeypatch.setattr("app.routers.health.get_redis_client", lambda: client)
+    monkeypatch.setattr("app.routers.auth.get_redis_client", lambda: client)
     return client
 
 
@@ -177,6 +185,7 @@ def auth_headers(client):
     )
     assert res.status_code == 200
     token = res.json()["access_token"]
+    client.cookies.clear()
     return {"Authorization": f"Bearer {token}"}
 
 

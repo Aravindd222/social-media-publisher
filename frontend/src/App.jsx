@@ -1,7 +1,8 @@
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
-import { useState } from "react";
 
+import { AuthProvider, useAuth } from "./context/AuthContext";
 import DashboardLayout from "./layout/DashboardLayout";
+import ErrorBoundary from "./components/ErrorBoundary";
 
 import Dashboard from "./pages/Dashboard";
 import CreatePost from "./pages/CreatePost";
@@ -10,27 +11,21 @@ import History from "./pages/History";
 import Settings from "./pages/Settings";
 import Login from "./pages/Login";
 import EditScheduled from "./pages/EditScheduled";
-// ❌ Register no longer needed (login screen already handles register)
 
-export default function App() {
-  // ✅ login state
-  const [loggedIn, setLoggedIn] = useState(() => !!localStorage.getItem("token"));
+function AppRoutes() {
+  const { user, loading, login, logout } = useAuth();
 
-  // ✅ called from Login.jsx after successful login
-  function handleLogin() {
-    setLoggedIn(true);
+  if (loading) {
+    return <div className="flex h-screen items-center justify-center">Loading...</div>;
   }
 
   return (
     <BrowserRouter>
       <Routes>
+        <Route path="/login" element={<Login onLogin={login} />} />
 
-        {/* LOGIN ROUTE */}
-        <Route path="/login" element={<Login onLogin={handleLogin} />} />
-
-        {/* PROTECTED DASHBOARD ROUTES */}
-        {loggedIn ? (
-          <Route element={<DashboardLayout loggedIn={loggedIn} setLoggedIn={setLoggedIn} />}>
+        {user ? (
+          <Route element={<DashboardLayout loggedIn={Boolean(user)} onLogout={logout} />}>
             <Route path="/" element={<Dashboard />} />
             <Route path="/create" element={<CreatePost />} />
             <Route path="/scheduled" element={<Scheduled />} />
@@ -39,11 +34,19 @@ export default function App() {
             <Route path="/settings" element={<Settings />} />
           </Route>
         ) : (
-          // If user not logged in → redirect everything to login
           <Route path="*" element={<Navigate to="/login" replace />} />
         )}
-
       </Routes>
     </BrowserRouter>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <AuthProvider>
+        <AppRoutes />
+      </AuthProvider>
+    </ErrorBoundary>
   );
 }

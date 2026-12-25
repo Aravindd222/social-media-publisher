@@ -64,12 +64,20 @@ services:
   worker:
     build:
       context: ./backend
-    command: ["celery", "-A", "app.celery_app", "worker", "--loglevel=info", "--concurrency=2"]
+    command:
+      [
+        "sh",
+        "-c",
+        "rm -rf /tmp/prometheus_multiproc && mkdir -p /tmp/prometheus_multiproc && exec celery -A app.celery_app worker --loglevel=info --concurrency=2",
+      ]
     env_file:
       - ./backend/.env
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-social_publisher_db}
       REDIS_BROKER_URL: redis://redis:6379/0
+      PROMETHEUS_MULTIPROC_DIR: /tmp/prometheus_multiproc
+    expose:
+      - "9101"
     depends_on:
       postgres:
         condition: service_healthy

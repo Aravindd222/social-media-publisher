@@ -85,6 +85,10 @@ export default function Settings() {
 
   const [linkedinConnected, setLinkedinConnected] = useState(false);
   const [instagramConnected, setInstagramConnected] = useState(false);
+  const [linkedinNeedsReconnect, setLinkedinNeedsReconnect] = useState(false);
+  const [instagramNeedsReconnect, setInstagramNeedsReconnect] = useState(false);
+  const [linkedinExpiringSoon, setLinkedinExpiringSoon] = useState(false);
+  const [instagramExpiringSoon, setInstagramExpiringSoon] = useState(false);
 
   const [linkedinUsername, setLinkedinUsername] = useState("john-doe");
   const [instagramUsername, setInstagramUsername] = useState("@johndoe");
@@ -107,6 +111,22 @@ export default function Settings() {
 
         setLinkedinConnected(data.linkedin_connected);
         setInstagramConnected(data.instagram_connected);
+        setLinkedinNeedsReconnect(Boolean(data.linkedin_needs_reconnect));
+        setInstagramNeedsReconnect(Boolean(data.instagram_needs_reconnect));
+        const soonMs = 24 * 60 * 60 * 1000;
+        const nowMs = Date.now();
+        setLinkedinExpiringSoon(
+          Boolean(
+            data.linkedin_expires_at &&
+              new Date(data.linkedin_expires_at).getTime() - nowMs < soonMs
+          )
+        );
+        setInstagramExpiringSoon(
+          Boolean(
+            data.instagram_expires_at &&
+              new Date(data.instagram_expires_at).getTime() - nowMs < soonMs
+          )
+        );
 
       })
       .catch(console.error);
@@ -245,6 +265,31 @@ async function removeAccount(platform) {
 
 
         <div className="p-6 space-y-4">
+
+          {(linkedinNeedsReconnect || instagramNeedsReconnect) && (
+            <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+              Reconnect required:{" "}
+              {[
+                linkedinNeedsReconnect ? "LinkedIn" : null,
+                instagramNeedsReconnect ? "Instagram" : null,
+              ]
+                .filter(Boolean)
+                .join(" and ")}{" "}
+              token expired or revoked. Please reconnect below.
+            </div>
+          )}
+
+          {!linkedinNeedsReconnect && linkedinExpiringSoon && (
+            <div className="rounded-lg border border-yellow-200 bg-yellow-50 px-4 py-3 text-sm text-yellow-800">
+              LinkedIn token expires soon. Consider reconnecting.
+            </div>
+          )}
+
+          {!instagramNeedsReconnect && instagramExpiringSoon && (
+            <div className="rounded-lg border border-yellow-200 bg-yellow-50 px-4 py-3 text-sm text-yellow-800">
+              Instagram token expires soon. Consider updating your token.
+            </div>
+          )}
 
           <PlatformCard
             platform="linkedin"

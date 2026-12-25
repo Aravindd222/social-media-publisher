@@ -29,9 +29,7 @@ export default function Login({ onLogin }) {
     try {
       if (mode === "login") {
         const data = await login(email, password);
-        console.log("LOGIN RESPONSE:", data);
-        localStorage.setItem("token", data.access_token);
-        onLogin();           // update app state
+        onLogin(data.user);  // update app state
         navigate("/");       // go to dashboard
       } else {
         await register(email, password);

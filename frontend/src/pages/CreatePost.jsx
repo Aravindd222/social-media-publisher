@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from "react";
 import API from "../api/api";
-import { getSocialStatus } from "../api/posts";
+import { getPostById, getSocialStatus } from "../api/posts";
 
 import {
   ArrowRightIcon,
@@ -29,8 +29,17 @@ export default function CreatePost() {
   const [imagePreview, setImagePreview] = useState(null);
 
   const [loading, setLoading] = useState(false);
+  const [igJobStatus, setIgJobStatus] = useState(null);
 
   const fileRef = useRef(null);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
 
   /*
@@ -215,7 +224,28 @@ export default function CreatePost() {
     /*
       EXECUTE PARALLEL
     */
-    await Promise.all(requests);
+    const responses = await Promise.all(requests);
+
+    const asyncIg = responses.find(
+      (r) => r.status === 202 && r.data?.id
+    );
+    if (asyncIg) {
+      setIgJobStatus({ id: asyncIg.data.id, status: asyncIg.data.status });
+      for (let attempt = 0; attempt < 30; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+        if (!isMountedRef.current) return;
+        const latest = await getPostById(asyncIg.data.id);
+        if (!isMountedRef.current) return;
+        setIgJobStatus({
+          id: latest.id,
+          status: latest.status,
+          error_message: latest.error_message,
+        });
+        if (latest.status === "published" || latest.status === "failed") {
+          break;
+        }
+      }
+    }
 
 
     /*
@@ -317,6 +347,14 @@ const step2Valid =
   return (
 
     <div className="mx-auto max-w-2xl animate-in fade-in duration-300">
+
+      {igJobStatus && (
+        <div className="mb-4 rounded-lg border border-indigo-200 bg-indigo-50 px-4 py-3 text-sm text-indigo-800">
+          Instagram publish job #{igJobStatus.id}:{" "}
+          <span className="font-semibold capitalize">{igJobStatus.status}</span>
+          {igJobStatus.error_message ? ` — ${igJobStatus.error_message}` : ""}
+        </div>
+      )}
 
       {/* STEP INDICATOR */}
 

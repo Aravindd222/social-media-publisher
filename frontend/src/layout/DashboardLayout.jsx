@@ -2,23 +2,15 @@ import { Outlet, useLocation } from "react-router-dom";
 import Sidebar from "../components/Sidebar";
 import Topbar from "../components/Topbar";
 
-export default function DashboardLayout({ loggedIn, setLoggedIn }) {
-
+export default function DashboardLayout({ loggedIn, onLogout }) {
   const location = useLocation();
-
-  const handleLogout = () => {
-    localStorage.removeItem("token");
-    setLoggedIn(false);
-  };
 
   return (
     <div className="flex min-h-screen bg-[#f5f7fb]">
-
       <Sidebar />
 
       <div className="flex-1 flex flex-col">
-
-        <Topbar loggedIn={loggedIn} onLogout={handleLogout} />
+        <Topbar loggedIn={loggedIn} onLogout={onLogout} />
 
         <main
           key={location.pathname}
@@ -26,9 +18,7 @@ export default function DashboardLayout({ loggedIn, setLoggedIn }) {
         >
           <Outlet />
         </main>
-
       </div>
-
     </div>
   );
 }

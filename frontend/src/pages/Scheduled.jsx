@@ -111,11 +111,34 @@ const Scheduled = () => {
 
                   {/* Status */}
                   <td className="py-3.5">
-
-                    <span className="rounded-full bg-yellow-100 px-2.5 py-0.5 text-xs font-semibold capitalize text-yellow-700">
+                    <span
+                      className={`rounded-full px-2.5 py-0.5 text-xs font-semibold capitalize ${
+                        {
+                          scheduled: "bg-yellow-100 text-yellow-700",
+                          queued: "bg-blue-100 text-blue-700",
+                          publishing: "bg-indigo-100 text-indigo-700",
+                          retrying: "bg-orange-100 text-orange-700",
+                          published: "bg-green-100 text-green-700",
+                          failed: "bg-red-100 text-red-600",
+                          cancelled: "bg-gray-100 text-gray-600",
+                        }[post.status] || "bg-yellow-100 text-yellow-700"
+                      }`}
+                    >
                       {post.status || "pending"}
                     </span>
-
+                    {post.status === "retrying" && (
+                      <div className="mt-1 text-xs text-orange-700">
+                        Retry {post.retry_count ?? 0}
+                        {post.next_retry_at
+                          ? ` • Next: ${new Date(post.next_retry_at).toLocaleTimeString()}`
+                          : ""}
+                      </div>
+                    )}
+                    {post.error_message && (
+                      <div className="mt-1 max-w-xs truncate text-xs text-red-600" title={post.error_message}>
+                        {post.error_message}
+                      </div>
+                    )}
                   </td>
 
 

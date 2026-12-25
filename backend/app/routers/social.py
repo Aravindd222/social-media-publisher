@@ -3,7 +3,7 @@ from typing import Optional
 import urllib.parse
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Response, UploadFile
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from sqlalchemy.orm import Session
 
 from app.config import settings
@@ -12,7 +12,7 @@ from app.models.post import Post
 from app.models.social_account import SocialAccount
 from app.routers.auth import get_current_user
 from app.schemas.post import InstagramConnectRequest
-from app.services.crypto import decrypt_token, encrypt_token
+from app.services.crypto import encrypt_token
 from app.services.oauth_service import (
     ReauthRequiredError,
     consume_linkedin_oauth_state,
@@ -25,13 +25,11 @@ from app.services.oauth_service import (
 )
 from app.services.publish_service import (
     PermanentPublishError,
-    create_media_container,
     publish_linkedin_with_image,
-    publish_media,
-    wait_for_container,
 )
 from app.services.rate_limit import enforce_publish_rate_limit
 from app.services.storage import save_image_and_get_url
+from app.tasks.instagram import publish_instagram_task
 
 router = APIRouter(prefix="/social", tags=["Social"])
 
@@ -58,6 +56,11 @@ def _check_idempotency(db: Session, user_id: int, idempotency_key: str | None):
             "post_id": existing.id,
             "external_post_id": existing.external_post_id,
         }
+    if existing.status == "queued" and existing.scheduled_at is None:
+        return JSONResponse(
+            status_code=202,
+            content={"id": existing.id, "post_id": existing.id, "status": "queued"},
+        )
     if existing.status in ("scheduled", "queued", "retrying"):
         return {
             "status": "scheduled",
@@ -143,6 +146,7 @@ def linkedin_callback(
         if encrypted_refresh is not None:
             account.refresh_token = encrypted_refresh
         account.expires_at = expires_at
+        account.needs_reconnect = False
         account.platform_user_id = linkedin_id
 
     db.commit()
@@ -174,6 +178,10 @@ def social_status(
     return {
         "linkedin_connected": bool(linkedin_account),
         "instagram_connected": bool(instagram_account),
+        "linkedin_expires_at": linkedin_account.expires_at if linkedin_account else None,
+        "linkedin_needs_reconnect": bool(linkedin_account.needs_reconnect) if linkedin_account else False,
+        "instagram_expires_at": instagram_account.expires_at if instagram_account else None,
+        "instagram_needs_reconnect": bool(instagram_account.needs_reconnect) if instagram_account else False,
     }
 
 
@@ -307,6 +315,7 @@ def connect_instagram(
     if account:
         account.access_token = encrypted_token
         account.platform_user_id = data.ig_user_id
+        account.needs_reconnect = False
     else:
         account = SocialAccount(
             user_id=user.id,
@@ -320,7 +329,7 @@ def connect_instagram(
     return {"status": "instagram connected"}
 
 
-@router.post("/publish/instagram", dependencies=[Depends(rate_limit_publish)])
+@router.post("/publish/instagram", status_code=202, dependencies=[Depends(rate_limit_publish)])
 def publish_instagram(
     caption: str = Form(...),
     image: UploadFile = File(...),
@@ -343,7 +352,6 @@ def publish_instagram(
     if not account:
         raise HTTPException(status_code=400, detail="Instagram not connected")
 
-    access_token = decrypt_token(account.access_token)
     image_url = save_image_and_get_url(image)
     now = datetime.now(timezone.utc)
 
@@ -352,7 +360,7 @@ def publish_instagram(
         platform="instagram",
         content=caption,
         media_url=image_url,
-        status="publishing",
+        status="queued",
         locked_at=now,
         idempotency_key=idempotency_key,
     )
@@ -360,47 +368,12 @@ def publish_instagram(
     db.commit()
     db.refresh(post)
 
-    try:
-        creation_id = create_media_container(
-            access_token=access_token,
-            ig_user_id=account.platform_user_id,
-            image_url=image_url,
-            caption=caption,
-        )
-        post.ig_container_id = creation_id
-        db.commit()
+    publish_instagram_task.delay(post.id)
 
-        wait_for_container(access_token, creation_id)
-
-        external_post_id = publish_media(
-            access_token=access_token,
-            ig_user_id=account.platform_user_id,
-            creation_id=creation_id,
-        )
-
-        post.status = "published"
-        post.published_at = datetime.now(timezone.utc)
-        post.external_post_id = external_post_id
-        post.locked_at = None
-        post.error_message = None
-        db.commit()
-        return {
-            "status": "published",
-            "post_id": post.id,
-            "external_post_id": external_post_id,
-        }
-    except PermanentPublishError as exc:
-        post.status = "failed"
-        post.error_message = str(exc)
-        post.locked_at = None
-        db.commit()
-        raise HTTPException(status_code=400, detail=str(exc))
-    except Exception as exc:
-        post.status = "failed"
-        post.error_message = str(exc)
-        post.locked_at = None
-        db.commit()
-        raise HTTPException(status_code=502, detail=str(exc))
+    return JSONResponse(
+        status_code=202,
+        content={"id": post.id, "post_id": post.id, "status": "queued"},
+    )
 
 
 @router.post("/schedule/instagram", dependencies=[Depends(rate_limit_publish)])

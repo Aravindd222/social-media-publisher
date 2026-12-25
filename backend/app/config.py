@@ -5,7 +5,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     DATABASE_URL: str
     SECRET_KEY: str
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
+    REFRESH_TOKEN_EXPIRE_DAYS: int = 7
+    COOKIE_SECURE: bool = False
     TOKEN_ENCRYPTION_KEY: str
 
     CORS_ORIGINS: str = "http://localhost:5173,https://social-frontend-q0te.onrender.com"
@@ -36,6 +38,7 @@ class Settings(BaseSettings):
     LOG_LEVEL: str = "INFO"
     LOG_FORMAT: str = "json"
     METRICS_ENABLED: bool = True
+    WORKER_METRICS_PORT: int = 9101
     STALE_PUBLISHING_MINUTES: int = 15
     HEALTHCHECK_TIMEOUT_SECONDS: int = 2
 

@@ -98,3 +98,74 @@ def test_get_post_and_cancel_conflicts(client, auth_headers, db_session):
 
     published_cancel = client.delete(f"/posts/{published_post.id}", headers=auth_headers)
     assert published_cancel.status_code == 409
+
+
+def test_posts_pagination_and_retry_resolve_endpoints(client, auth_headers, db_session, monkeypatch):
+    from unittest.mock import MagicMock
+
+    user = db_session.query(User).filter(User.email == "testuser@example.com").first()
+    posts = [
+        Post(user_id=user.id, platform="linkedin", content=f"p{i}", status="published")
+        for i in range(5)
+    ]
+    failed_post = Post(
+        user_id=user.id,
+        platform="linkedin",
+        content="Failed normal",
+        status="failed",
+        error_message="500 upstream",
+    )
+    ambiguous_post = Post(
+        user_id=user.id,
+        platform="linkedin",
+        content="Failed ambiguous",
+        status="failed",
+        error_message="LinkedIn read timeout during publish; outcome unknown",
+    )
+    stale_publishing = Post(
+        user_id=user.id,
+        platform="linkedin",
+        content="Stale publishing",
+        status="publishing",
+    )
+    db_session.add_all([*posts, failed_post, ambiguous_post, stale_publishing])
+    db_session.commit()
+    for p in (failed_post, ambiguous_post, stale_publishing):
+        db_session.refresh(p)
+
+    # Pagination + X-Total-Count
+    page1 = client.get("/posts/me?limit=2&offset=0", headers=auth_headers)
+    assert page1.status_code == 200
+    assert page1.headers["X-Total-Count"] == "8"
+    assert len(page1.json()) == 2
+
+    # Retry normal failed post
+    li_delay = MagicMock()
+    monkeypatch.setattr("app.routers.post.publish_linkedin_task.delay", li_delay)
+    r_ok = client.post(f"/posts/{failed_post.id}/retry", headers=auth_headers)
+    assert r_ok.status_code == 200
+    assert r_ok.json() == {"id": failed_post.id, "status": "queued"}
+    li_delay.assert_called_once_with(failed_post.id)
+
+    # Retry queued post -> 409
+    r_conflict = client.post(f"/posts/{failed_post.id}/retry", headers=auth_headers)
+    assert r_conflict.status_code == 409
+
+    # Retry ambiguous without confirmation -> 409; with confirmation -> 200
+    r_ambig_block = client.post(f"/posts/{ambiguous_post.id}/retry", headers=auth_headers)
+    assert r_ambig_block.status_code == 409
+    r_ambig_ok = client.post(
+        f"/posts/{ambiguous_post.id}/retry",
+        headers=auth_headers,
+        json={"confirm_not_published": True},
+    )
+    assert r_ambig_ok.status_code == 200
+
+    # Resolve stale publishing post
+    res_pub = client.post(
+        f"/posts/{stale_publishing.id}/resolve",
+        headers=auth_headers,
+        json={"action": "mark_published", "external_post_id": "urn:li:share:manual"},
+    )
+    assert res_pub.status_code == 200
+    assert res_pub.json() == {"id": stale_publishing.id, "status": "published"}

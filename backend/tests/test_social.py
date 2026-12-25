@@ -42,6 +42,10 @@ def test_social_status_and_instagram_connect_validation(client, auth_headers, db
     assert status_res.json() == {
         "linkedin_connected": False,
         "instagram_connected": False,
+        "linkedin_expires_at": None,
+        "linkedin_needs_reconnect": False,
+        "instagram_expires_at": None,
+        "instagram_needs_reconnect": False,
     }
 
     monkeypatch.setattr(
@@ -134,6 +138,8 @@ def test_ensure_valid_token_refresh_and_missing_refresh_token_fast_fail(
         data={"content": "Should fail fast"},
     )
     assert pub_res.status_code == 401
+    status_after_fail = client.get("/social/status", headers=auth_headers)
+    assert status_after_fail.json()["linkedin_needs_reconnect"] is True
 
     no_refresh_account.refresh_token = encrypt_token("valid-refresh-token")
     db_session.commit()
@@ -259,7 +265,7 @@ def test_linkedin_publish_idempotency_schedule_and_edit_conflicts(
     assert conflict_res.status_code == 409
 
 
-def test_instagram_publish_and_schedule(client, auth_headers, db_session, monkeypatch):
+def test_instagram_publish_and_schedule(client, auth_headers, db_session, monkeypatch, mock_celery):
     monkeypatch.setattr(
         "app.routers.social.validate_instagram_credentials",
         lambda access_token, ig_user_id: None,
@@ -274,10 +280,8 @@ def test_instagram_publish_and_schedule(client, auth_headers, db_session, monkey
         "app.routers.social.save_image_and_get_url",
         lambda file: "https://res.cloudinary.com/test/image/upload/sample.jpg",
     )
-    create_mock = MagicMock(return_value="container-1")
-    monkeypatch.setattr("app.routers.social.create_media_container", create_mock)
-    monkeypatch.setattr("app.routers.social.wait_for_container", lambda token, cid: None)
-    monkeypatch.setattr("app.routers.social.publish_media", lambda **kwargs: "ig-post-1")
+    ig_delay_mock = MagicMock()
+    monkeypatch.setattr("app.routers.social.publish_instagram_task.delay", ig_delay_mock)
 
     pub_res = client.post(
         "/social/publish/instagram",
@@ -285,14 +289,13 @@ def test_instagram_publish_and_schedule(client, auth_headers, db_session, monkey
         data={"caption": "Hello IG!"},
         files={"image": ("photo.jpg", b"\xff\xd8\xff\xe0fake-jpeg-bytes", "image/jpeg")},
     )
-    assert pub_res.status_code == 200
-    assert pub_res.json()["status"] == "published"
-    assert pub_res.json()["external_post_id"] == "ig-post-1"
-    assert create_mock.call_args.kwargs["access_token"] == "ig-token"
+    assert pub_res.status_code == 202
+    assert pub_res.json()["status"] == "queued"
+    post_id = pub_res.json()["id"]
+    ig_delay_mock.assert_called_once_with(post_id)
 
-    post_record = db_session.query(Post).filter(Post.id == pub_res.json()["post_id"]).first()
-    assert post_record.ig_container_id == "container-1"
-    assert post_record.status == "published"
+    post_record = db_session.query(Post).filter(Post.id == post_id).first()
+    assert post_record.status == "queued"
 
     # Different user can reuse the same Idempotency-Key
     client.post("/auth/register", json={"email": "other@example.com", "password": "pw"})

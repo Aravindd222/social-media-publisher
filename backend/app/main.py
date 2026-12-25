@@ -1,6 +1,7 @@
 import logging
 import re
 import time
+import urllib.parse
 import uuid
 
 from fastapi import FastAPI, Request
@@ -30,6 +31,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Total-Count", "X-Request-ID"],
 )
 
 
@@ -39,6 +41,29 @@ def _resolve_request_id(raw: str | None) -> str:
         if _REQUEST_ID_RE.match(cleaned):
             return cleaned
     return uuid.uuid4().hex
+
+
+@app.middleware("http")
+async def csrf_origin_check_middleware(request: Request, call_next):
+    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        has_auth_cookie = bool(
+            request.cookies.get("access_token") or request.cookies.get("refresh_token")
+        )
+        has_bearer = request.headers.get("Authorization", "").startswith("Bearer ")
+        if has_auth_cookie and not has_bearer:
+            origin = request.headers.get("Origin")
+            referer = request.headers.get("Referer")
+            source = origin
+            if not source and referer:
+                parsed = urllib.parse.urlparse(referer)
+                if parsed.scheme and parsed.netloc:
+                    source = f"{parsed.scheme}://{parsed.netloc}"
+            if source and source not in settings.cors_origins_list:
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "CSRF origin check failed"},
+                )
+    return await call_next(request)
 
 
 @app.middleware("http")

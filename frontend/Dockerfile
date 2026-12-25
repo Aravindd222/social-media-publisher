@@ -5,9 +5,8 @@ WORKDIR /app
 ARG VITE_API_URL=http://localhost:8000
 ENV VITE_API_URL=${VITE_API_URL}
 
-COPY package.json ./
-# Note: frontend/package-lock.json is not present in repo; use npm install.
-RUN npm install --include=optional
+COPY package.json package-lock.json ./
+RUN npm ci --include=optional
 
 COPY . .
 RUN npm run build

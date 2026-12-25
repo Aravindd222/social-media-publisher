@@ -38,12 +38,30 @@ export const getScheduledPosts = async () => {
   })).data;
 };
 
-// History (published + failed)
-export const getHistoryPosts = async () => {
-  const res = await API.get("/posts/me");
-  return res.data.filter(
-    (p) => p.status === "published" || p.status === "failed"
-  );
+// History (paginated + optional status filter)
+export const getHistoryPosts = async ({ limit = 20, offset = 0, status = "" } = {}) => {
+  const params = { limit, offset };
+  if (status) {
+    params.status = status;
+  }
+  const res = await API.get("/posts/me", { params });
+  const totalHeader = res.headers["x-total-count"];
+  return {
+    items: res.data,
+    total: totalHeader !== undefined ? Number(totalHeader) : res.data.length,
+  };
+};
+
+export const retryPost = async (postId, confirmNotPublished = false) => {
+  const res = await API.post(`/posts/${postId}/retry`, {
+    confirm_not_published: confirmNotPublished,
+  });
+  return res.data;
+};
+
+export const resolvePost = async (postId, payload) => {
+  const res = await API.post(`/posts/${postId}/resolve`, payload);
+  return res.data;
 };
 
 export async function getSocialStatus() {

@@ -62,6 +62,12 @@ jobs:
         working-directory: backend
         run: ruff check app tests
 
+      - name: Audit backend dependencies (non-blocking)
+        continue-on-error: true
+        run: |
+          pip install pip-audit
+          pip-audit -r backend/requirements.txt
+
       - name: Generate ephemeral Fernet key
         run: |
           KEY=$(python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())")
@@ -112,8 +118,7 @@ jobs:
           node-version: "20"
 
       - name: Install frontend dependencies
-        # Note: frontend/package-lock.json is not present; generate one to switch to npm ci.
-        run: npm install --include=optional
+        run: npm ci --include=optional
 
       - name: Lint frontend
         run: npm run lint
