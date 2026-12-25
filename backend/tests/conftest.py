@@ -1,0 +1,120 @@
+import os
+import tempfile
+from unittest.mock import MagicMock
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+# Create an isolated temporary SQLite database before importing app modules
+# because app.main runs Base.metadata.create_all(bind=engine) at import time.
+_db_fd, _db_path = tempfile.mkstemp(prefix="test_social_publisher_", suffix=".db")
+os.close(_db_fd)
+TEST_DATABASE_URL = f"sqlite:///{_db_path}"
+
+# Set deterministic test environment variables before app.config.settings loads.
+os.environ["DATABASE_URL"] = TEST_DATABASE_URL
+os.environ["SECRET_KEY"] = "test-secret-key-not-for-production"
+os.environ["ACCESS_TOKEN_EXPIRE_MINUTES"] = "60"
+os.environ["LINKEDIN_CLIENT_ID"] = "test-linkedin-client-id"
+os.environ["LINKEDIN_CLIENT_SECRET"] = "test-linkedin-client-secret"
+os.environ["BACKEND_URL"] = "http://testserver"
+os.environ["FRONTEND_URL"] = "http://localhost:5173"
+os.environ["CLOUDINARY_CLOUD_NAME"] = "test-cloud"
+os.environ["CLOUDINARY_API_KEY"] = "test-key"
+os.environ["CLOUDINARY_API_SECRET"] = "test-secret"
+os.environ["REDIS_BROKER_URL"] = "redis://localhost:6379/15"
+
+from app.database import Base, get_db  # noqa: E402
+from app.main import app  # noqa: E402
+
+test_engine = create_engine(
+    TEST_DATABASE_URL,
+    connect_args={"check_same_thread": False},
+)
+TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
+
+
+def override_get_db():
+    db = TestingSessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+app.dependency_overrides[get_db] = override_get_db
+
+
+@pytest.fixture(scope="session", autouse=True)
+def cleanup_test_db():
+    yield
+    app.dependency_overrides.clear()
+    test_engine.dispose()
+    try:
+        from app.database import engine as app_engine
+
+        app_engine.dispose()
+    except Exception:
+        pass
+    if os.path.exists(_db_path):
+        os.remove(_db_path)
+
+
+@pytest.fixture(autouse=True)
+def reset_tables():
+    Base.metadata.drop_all(bind=test_engine)
+    Base.metadata.create_all(bind=test_engine)
+    yield
+
+
+@pytest.fixture()
+def db_session():
+    db = TestingSessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+@pytest.fixture()
+def client():
+    with TestClient(app) as c:
+        yield c
+
+
+@pytest.fixture()
+def auth_headers(client):
+    client.post(
+        "/auth/register",
+        json={"email": "testuser@example.com", "password": "strongpassword123"},
+    )
+    res = client.post(
+        "/auth/login",
+        json={"email": "testuser@example.com", "password": "strongpassword123"},
+    )
+    assert res.status_code == 200
+    token = res.json()["access_token"]
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture()
+def mock_celery(monkeypatch):
+    mock_task_result = MagicMock()
+    mock_task_result.id = "mock-celery-task-id"
+
+    li_apply = MagicMock(return_value=mock_task_result)
+    ig_apply = MagicMock(return_value=mock_task_result)
+    revoke_mock = MagicMock()
+
+    monkeypatch.setattr("app.routers.social.publish_linkedin_task.apply_async", li_apply)
+    monkeypatch.setattr("app.routers.social.publish_instagram_task.apply_async", ig_apply)
+    monkeypatch.setattr("app.routers.social.celery_app.control.revoke", revoke_mock)
+    monkeypatch.setattr("app.routers.post.celery_app.control.revoke", revoke_mock)
+
+    return {
+        "linkedin_apply_async": li_apply,
+        "instagram_apply_async": ig_apply,
+        "revoke": revoke_mock,
+    }
