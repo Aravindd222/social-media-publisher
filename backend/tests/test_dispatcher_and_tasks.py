@@ -5,10 +5,14 @@ from app.models.post import Post
 from app.models.social_account import SocialAccount
 from app.models.user import User
 from app.services.crypto import encrypt_token
-from app.services.publish_service import PermanentPublishError, RetryablePublishError
+from app.services.publish_service import (
+    AmbiguousPublishError,
+    PermanentPublishError,
+    RetryablePublishError,
+)
 from app.tasks.dispatcher import dispatch_due_posts
 from app.tasks.instagram import publish_instagram_task
-from app.tasks.linkedin import publish_linkedin_task
+from app.tasks.linkedin import _compute_backoff_seconds, publish_linkedin_task
 
 
 def _create_user_and_accounts(db_session):
@@ -198,3 +202,109 @@ def test_instagram_task_reuses_ig_container_id_on_retry(db_session, monkeypatch)
     assert post.external_post_id == "ig-published-999"
     assert post.published_at is not None
     assert create_mock.call_count == 1
+
+
+def test_dispatcher_ignores_publishing_cancelled_published_and_future_retrying(
+    db_session, mock_celery
+):
+    user = _create_user_and_accounts(db_session)
+    now = datetime.now(timezone.utc)
+
+    db_session.add_all(
+        [
+            Post(
+                user_id=user.id,
+                platform="linkedin",
+                content="Stale publishing",
+                status="publishing",
+                locked_at=now - timedelta(hours=1),
+            ),
+            Post(
+                user_id=user.id,
+                platform="linkedin",
+                content="Future retry",
+                status="retrying",
+                next_retry_at=now + timedelta(minutes=10),
+            ),
+            Post(
+                user_id=user.id,
+                platform="linkedin",
+                content="Cancelled",
+                status="cancelled",
+                scheduled_at=now - timedelta(minutes=5),
+            ),
+            Post(
+                user_id=user.id,
+                platform="linkedin",
+                content="Published",
+                status="published",
+                scheduled_at=now - timedelta(minutes=5),
+            ),
+        ]
+    )
+    db_session.commit()
+
+    assert dispatch_due_posts() == 0
+    mock_celery["linkedin_delay"].assert_not_called()
+
+
+def test_worker_skips_publishing_and_cancelled_and_exhausts_retries_and_ambiguous(
+    db_session, monkeypatch
+):
+    user = _create_user_and_accounts(db_session)
+    pub_mock = MagicMock()
+    monkeypatch.setattr("app.tasks.linkedin.publish_linkedin_with_image", pub_mock)
+
+    for status in ("publishing", "cancelled"):
+        p = Post(user_id=user.id, platform="linkedin", content=status, status=status)
+        db_session.add(p)
+        db_session.commit()
+        db_session.refresh(p)
+        publish_linkedin_task(p.id)
+    pub_mock.assert_not_called()
+
+    # Retry exhaustion -> failed
+    exhausted = Post(
+        user_id=user.id,
+        platform="linkedin",
+        content="Exhausted",
+        status="queued",
+        retry_count=3,
+        max_retries=3,
+    )
+    ambiguous = Post(
+        user_id=user.id,
+        platform="linkedin",
+        content="Ambiguous",
+        status="queued",
+        max_retries=3,
+    )
+    db_session.add_all([exhausted, ambiguous])
+    db_session.commit()
+    db_session.refresh(exhausted)
+    db_session.refresh(ambiguous)
+
+    monkeypatch.setattr(
+        "app.tasks.linkedin.publish_linkedin_with_image",
+        MagicMock(side_effect=RetryablePublishError("503 down")),
+    )
+    publish_linkedin_task(exhausted.id)
+    db_session.refresh(exhausted)
+    assert exhausted.status == "failed"
+    assert exhausted.locked_at is None
+
+    monkeypatch.setattr(
+        "app.tasks.linkedin.publish_linkedin_with_image",
+        MagicMock(side_effect=AmbiguousPublishError("read timeout")),
+    )
+    publish_linkedin_task(ambiguous.id)
+    db_session.refresh(ambiguous)
+    assert ambiguous.status == "failed"
+    assert ambiguous.retry_count == 0
+    assert "read timeout" in ambiguous.error_message
+
+    # Backoff bounds & Retry-After cap
+    delay = _compute_backoff_seconds(1)
+    assert 30 <= delay <= 35
+    capped = _compute_backoff_seconds(1, retry_after_seconds=999999)
+    assert capped == 900

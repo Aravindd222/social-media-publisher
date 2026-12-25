@@ -1,6 +1,9 @@
 myvenv/
 venv/
 __pycache__/
+.pytest_cache/
+.coverage
+*.db
 .env
 *.pyc
 node_modules/

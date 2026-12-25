@@ -147,6 +147,7 @@ def patch_task_sessions(monkeypatch):
     monkeypatch.setattr("app.tasks.dispatcher.SessionLocal", TestingSessionLocal)
     monkeypatch.setattr("app.tasks.linkedin.SessionLocal", TestingSessionLocal)
     monkeypatch.setattr("app.tasks.instagram.SessionLocal", TestingSessionLocal)
+    monkeypatch.setattr("app.scripts.encrypt_tokens.SessionLocal", TestingSessionLocal)
 
 
 @pytest.fixture()

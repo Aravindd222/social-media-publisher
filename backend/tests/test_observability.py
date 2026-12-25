@@ -106,6 +106,30 @@ def test_metrics_endpoint_exposes_normalized_prometheus_output(client):
     assert "/posts/999999" not in body
 
 
+def test_posts_by_status_gauge_resets_to_zero_when_rows_leave_state(client, db_session):
+    from app.models.post import Post
+    from app.models.user import User
+
+    user = User(email="gauge@example.com", password_hash="hash")
+    db_session.add(user)
+    db_session.commit()
+    db_session.refresh(user)
+
+    post = Post(user_id=user.id, platform="linkedin", content="g", status="scheduled")
+    db_session.add(post)
+    db_session.commit()
+
+    m1 = client.get("/metrics").text
+    assert 'posts_by_status{status="scheduled"} 1.0' in m1
+
+    post.status = "published"
+    db_session.commit()
+
+    m2 = client.get("/metrics").text
+    assert 'posts_by_status{status="scheduled"} 0.0' in m2
+    assert 'posts_by_status{status="published"} 1.0' in m2
+
+
 def test_no_stray_print_calls_in_app_package():
     app_root = Path(__file__).resolve().parents[1] / "app"
     offenders = []

@@ -1,3 +1,5 @@
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import time
 import requests
 
@@ -26,10 +28,19 @@ def _parse_retry_after(res: requests.Response) -> int | None:
     raw = res.headers.get("Retry-After")
     if not raw:
         return None
+    cleaned = raw.strip()
     try:
-        seconds = int(raw.strip())
+        seconds = int(cleaned)
         return max(1, min(seconds, settings.RETRY_BACKOFF_MAX_SECONDS))
     except ValueError:
+        pass
+    try:
+        dt = parsedate_to_datetime(cleaned)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        delta = int((dt - datetime.now(timezone.utc)).total_seconds())
+        return max(1, min(delta, settings.RETRY_BACKOFF_MAX_SECONDS))
+    except Exception:
         return None
 
 

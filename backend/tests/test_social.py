@@ -182,6 +182,33 @@ def test_linkedin_publish_idempotency_schedule_and_edit_conflicts(
     assert pub_res2.json() == pub_res1.json()
     publish_mock.assert_called_once_with("li-access-token", "li-user-123", "Hello LinkedIn!", None)
 
+    # Different user can reuse the same Idempotency-Key
+    client.post("/auth/register", json={"email": "other@example.com", "password": "pw"})
+    other_tok = client.post(
+        "/auth/login", json={"email": "other@example.com", "password": "pw"}
+    ).json()["access_token"]
+    other_headers = {"Authorization": f"Bearer {other_tok}", "Idempotency-Key": "idem-li-1"}
+    other_res = client.post("/social/publish", headers=other_headers, data={"content": "Other"})
+    assert other_res.status_code == 400  # LinkedIn not connected for other user, not 409/dedup
+
+    # Idempotency-Key while publishing returns 409
+    user = db_session.query(User).filter(User.email == "testuser@example.com").first()
+    in_flight = Post(
+        user_id=user.id,
+        platform="linkedin",
+        content="In flight",
+        status="publishing",
+        idempotency_key="idem-in-flight",
+    )
+    db_session.add(in_flight)
+    db_session.commit()
+    inflight_res = client.post(
+        "/social/publish",
+        headers={**auth_headers, "Idempotency-Key": "idem-in-flight"},
+        data={"content": "In flight"},
+    )
+    assert inflight_res.status_code == 409
+
     eta = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
     sched_res = client.post(
         "/social/schedule/linkedin",
@@ -266,6 +293,33 @@ def test_instagram_publish_and_schedule(client, auth_headers, db_session, monkey
     post_record = db_session.query(Post).filter(Post.id == pub_res.json()["post_id"]).first()
     assert post_record.ig_container_id == "container-1"
     assert post_record.status == "published"
+
+    # Different user can reuse the same Idempotency-Key
+    client.post("/auth/register", json={"email": "other@example.com", "password": "pw"})
+    other_tok = client.post(
+        "/auth/login", json={"email": "other@example.com", "password": "pw"}
+    ).json()["access_token"]
+    other_headers = {"Authorization": f"Bearer {other_tok}", "Idempotency-Key": "idem-li-1"}
+    other_res = client.post("/social/publish", headers=other_headers, data={"content": "Other"})
+    assert other_res.status_code == 400  # LinkedIn not connected for other user, not 409/dedup
+
+    # Idempotency-Key while publishing returns 409
+    user = db_session.query(User).filter(User.email == "testuser@example.com").first()
+    in_flight = Post(
+        user_id=user.id,
+        platform="linkedin",
+        content="In flight",
+        status="publishing",
+        idempotency_key="idem-in-flight",
+    )
+    db_session.add(in_flight)
+    db_session.commit()
+    inflight_res = client.post(
+        "/social/publish",
+        headers={**auth_headers, "Idempotency-Key": "idem-in-flight"},
+        data={"content": "In flight"},
+    )
+    assert inflight_res.status_code == 409
 
     eta = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
     sched_res = client.post(

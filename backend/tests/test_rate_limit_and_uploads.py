@@ -64,6 +64,57 @@ def test_rate_limiter_fails_open_on_redis_error(client, monkeypatch):
     assert res.status_code == 401
 
 
+def test_rate_limit_proxy_headers_ttl_recovery_and_window_reset(client, fake_redis, monkeypatch):
+    monkeypatch.setattr(settings, "RATE_LIMIT_AUTH_LIMIT", 1)
+    monkeypatch.setattr(settings, "RATE_LIMIT_WINDOW_SECONDS", 60)
+
+    # TRUST_PROXY_HEADERS=False ignores X-Forwarded-For
+    monkeypatch.setattr(settings, "TRUST_PROXY_HEADERS", False)
+    r1 = client.post(
+        "/auth/login",
+        headers={"X-Forwarded-For": "1.1.1.1"},
+        json={"email": "nobody@example.com", "password": "bad"},
+    )
+    r2 = client.post(
+        "/auth/login",
+        headers={"X-Forwarded-For": "2.2.2.2"},
+        json={"email": "nobody@example.com", "password": "bad"},
+    )
+    assert r1.status_code == 401
+    assert r2.status_code == 429
+
+    # Window reset allows requests again
+    fake_redis.store.clear()
+    fake_redis.ttls.clear()
+
+    # TRUST_PROXY_HEADERS=True isolates by X-Forwarded-For
+    monkeypatch.setattr(settings, "TRUST_PROXY_HEADERS", True)
+    p1 = client.post(
+        "/auth/login",
+        headers={"X-Forwarded-For": "10.0.0.1"},
+        json={"email": "nobody@example.com", "password": "bad"},
+    )
+    p2 = client.post(
+        "/auth/login",
+        headers={"X-Forwarded-For": "10.0.0.2"},
+        json={"email": "nobody@example.com", "password": "bad"},
+    )
+    assert p1.status_code == 401
+    assert p2.status_code == 401
+
+    # ttl == -1 recovery sets expiry
+    key = "rl:auth:10.0.0.3:/auth/login"
+    fake_redis.store[key] = "0"
+    fake_redis.ttls[key] = -1
+    p3 = client.post(
+        "/auth/login",
+        headers={"X-Forwarded-For": "10.0.0.3"},
+        json={"email": "nobody@example.com", "password": "bad"},
+    )
+    assert p3.status_code == 401
+    assert fake_redis.ttls[key] == 60
+
+
 def test_media_service_sanitizes_path_traversal_and_enforces_limits(tmp_path, monkeypatch):
     monkeypatch.setattr("app.services.media_service.UPLOAD_DIR", tmp_path)
     monkeypatch.setattr(settings, "MAX_UPLOAD_BYTES", 16)
