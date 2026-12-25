@@ -2,11 +2,84 @@ import { useState, useEffect } from "react";
 import {
   TrashIcon,
   PencilIcon,
-  XMarkIcon,
-  CheckIcon
 } from "@heroicons/react/24/outline";
 import { connectInstagram, deleteSocialAccount, initLinkedInOAuth } from "../api/social";
 import { getSocialStatus } from "../api/posts";
+
+function PlatformCard({
+  platform,
+  connected,
+  username,
+  connectHandler,
+  subtitle,
+  editingPlatform,
+  onStartEdit,
+  onRemoveAccount,
+}) {
+
+  const editing = editingPlatform === platform;
+
+  return (
+
+    <div className="flex justify-between items-center border rounded-xl p-4 hover:shadow-sm transition  flex-justify-center">
+
+      <div>
+
+        <p className="font-semibold capitalize">
+          {platform}
+        </p>
+
+        <p className="text-sm text-gray-500">
+          {subtitle}
+        </p>
+
+
+        {connected && !editing && (
+          <p className="text-xs text-gray-400 mt-1">
+            Account: {username}
+          </p>
+        )}
+
+
+
+      </div>
+
+
+
+      <div className="flex gap-2">
+
+        {connected ? (
+          <>
+            <button
+              onClick={()=>onStartEdit(platform)}
+              className="border p-2 rounded hover:bg-gray-100"
+            >
+              <PencilIcon className="h-4 w-4"/>
+            </button>
+
+            <button
+              onClick={()=>onRemoveAccount(platform)}
+              className="border p-2 rounded text-red-600 hover:bg-red-50"
+            >
+              <TrashIcon className="h-4 w-4"/>
+            </button>
+          </>
+        ) : (
+          <button
+            onClick={connectHandler}
+            className="bg-indigo-600 text-white px-4 py-2 rounded-lg"
+          >
+            Connect
+          </button>
+        )}
+
+      </div>
+
+    </div>
+
+  );
+
+}
 
 export default function Settings() {
 
@@ -17,14 +90,11 @@ export default function Settings() {
   const [instagramUsername, setInstagramUsername] = useState("@johndoe");
 
   const [editingPlatform, setEditingPlatform] = useState(null);
-  const [editValue, setEditValue] = useState("");
 
   const [showInstagramForm, setShowInstagramForm] = useState(false);
 
   const [accessToken, setAccessToken] = useState("");
   const [userId, setUserId] = useState("");
-
-  const [loading, setLoading] = useState(false);
 
 
   /*
@@ -72,8 +142,6 @@ export default function Settings() {
       return;
     }
 
-    setLoading(true);
-
     try {
 
       await connectInstagram({
@@ -89,10 +157,6 @@ export default function Settings() {
     } catch {
 
       alert("Invalid credentials");
-
-    } finally {
-
-      setLoading(false);
 
     }
 
@@ -113,56 +177,6 @@ function startEdit(platform) {
 
   if (platform === "linkedin") {
     connectLinkedIn(); // OAuth reconnect
-  }
-
-}
-
-
-
-  /*
-  CANCEL EDIT
-  */
-  function cancelEdit() {
-
-    setEditingPlatform(null);
-    setEditValue("");
-
-  }
-
-
-
-  /*
-  SAVE EDIT
-  */
- async function saveEdit(platform) {
-
-  if (platform === "linkedin") {
-
-    // redirect to OAuth reconnect
-    connectLinkedIn();
-    return;
-
-  }
-
-  if (platform === "instagram") {
-
-    try {
-
-      await connectInstagram({
-        access_token: accessToken,
-        ig_user_id: userId,
-      });
-
-      setInstagramUsername(userId);
-      setEditingPlatform(null);
-      alert("Instagram updated");
-
-    } catch {
-
-      alert("Failed to update Instagram");
-
-    }
-
   }
 
 }
@@ -199,90 +213,13 @@ async function removeAccount(platform) {
 
     alert(`${platform} account removed`);
 
-  } catch (err) {
+  } catch {
 
     alert("Failed to remove account");
 
   }
 
 }
-
-
-
-  /*
-  PLATFORM CARD COMPONENT
-  */
-  function PlatformCard({
-    platform,
-    connected,
-    username,
-    connectHandler,
-    subtitle
-  }) {
-
-    const editing = editingPlatform === platform;
-
-    return (
-
-      <div className="flex justify-between items-center border rounded-xl p-4 hover:shadow-sm transition  flex-justify-center">
-
-        <div>
-
-          <p className="font-semibold capitalize">
-            {platform}
-          </p>
-
-          <p className="text-sm text-gray-500">
-            {subtitle}
-          </p>
-
-
-          {connected && !editing && (
-            <p className="text-xs text-gray-400 mt-1">
-              Account: {username}
-            </p>
-          )}
-
-
-
-        </div>
-
-
-
-        <div className="flex gap-2">
-
-          {connected ? (
-            <>
-              <button
-                onClick={()=>startEdit(platform)}
-                className="border p-2 rounded hover:bg-gray-100"
-              >
-                <PencilIcon className="h-4 w-4"/>
-              </button>
-
-              <button
-                onClick={()=>removeAccount(platform)}
-                className="border p-2 rounded text-red-600 hover:bg-red-50"
-              >
-                <TrashIcon className="h-4 w-4"/>
-              </button>
-            </>
-          ) : (
-            <button
-              onClick={connectHandler}
-              className="bg-indigo-600 text-white px-4 py-2 rounded-lg"
-            >
-              Connect
-            </button>
-          )}
-
-        </div>
-
-      </div>
-
-    );
-
-  }
 
 
 
@@ -315,6 +252,9 @@ async function removeAccount(platform) {
             username={linkedinUsername}
             connectHandler={connectLinkedIn}
             subtitle="Connect via OAuth 2.0"
+            editingPlatform={editingPlatform}
+            onStartEdit={startEdit}
+            onRemoveAccount={removeAccount}
           />
 
           <PlatformCard
@@ -323,6 +263,9 @@ async function removeAccount(platform) {
             username={instagramUsername}
             connectHandler={()=>setShowInstagramForm(true)}
             subtitle="Connect via Graph API"
+            editingPlatform={editingPlatform}
+            onStartEdit={startEdit}
+            onRemoveAccount={removeAccount}
           />
 
 

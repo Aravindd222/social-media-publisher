@@ -27,11 +27,16 @@ const EditScheduled = () => {
   const [newImages, setNewImages] = useState([]);
 
   const fileInputRef = useRef(null);
+  const newImagesRef = useRef(newImages);
 
-  // Cleanup object URLs
+  useEffect(() => {
+    newImagesRef.current = newImages;
+  }, [newImages]);
+
+  // Cleanup object URLs on unmount
   useEffect(() => {
     return () => {
-      newImages.forEach(img => {
+      newImagesRef.current.forEach(img => {
         URL.revokeObjectURL(img.preview);
       });
     };
@@ -39,37 +44,37 @@ const EditScheduled = () => {
 
   // Load post
   useEffect(() => {
-    loadPost();
-  }, []);
+    let active = true;
 
-  const loadPost = async () => {
+    async function fetchPost() {
+      try {
+        const post = await getPostById(id);
+        if (!active) return;
 
-    try {
+        setPlatform(post.platform);
+        setContent(post.content);
 
-      const post = await getPostById(id);
+        const localDate =
+          new Date(post.scheduled_at).toISOString().slice(0, 16);
 
-      setPlatform(post.platform);
-      setContent(post.content);
+        setScheduledAt(localDate);
 
-      const localDate =
-        new Date(post.scheduled_at).toISOString().slice(0, 16);
+        if (post.media_url) {
+          setExistingImages([post.media_url]);
+        }
 
-      setScheduledAt(localDate);
-
-      if (post.media_url) {
-        setExistingImages([post.media_url]);
+        setLoading(false);
+      } catch (err) {
+        console.error(err);
+        if (active) navigate("/scheduled");
       }
-
-      setLoading(false);
-
-    } catch (err) {
-
-      console.error(err);
-      navigate("/scheduled");
-
     }
 
-  };
+    fetchPost();
+    return () => {
+      active = false;
+    };
+  }, [id, navigate]);
 
   // Handle file upload
   const handleFiles = useCallback((files) => {

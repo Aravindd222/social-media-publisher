@@ -1,5 +1,5 @@
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
-import { useState, useEffect } from "react";
+import { useState } from "react";
 
 import DashboardLayout from "./layout/DashboardLayout";
 
@@ -14,19 +14,7 @@ import EditScheduled from "./pages/EditScheduled";
 
 export default function App() {
   // ✅ login state
-  const [loggedIn, setLoggedIn] = useState(false);
-  const [loading, setLoading] = useState(true);
-
-  // ✅ check token when app loads (important for refresh)
-  useEffect(() => {
-    const token = localStorage.getItem("token");
-    setLoggedIn(!!token);
-    setLoading(false);
-  }, []);
-
-  if (loading){
-    return <div className="flex h-screen items-center justify-center">Loading...</div>
-  }
+  const [loggedIn, setLoggedIn] = useState(() => !!localStorage.getItem("token"));
 
   // ✅ called from Login.jsx after successful login
   function handleLogin() {
