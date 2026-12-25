@@ -1,8 +1,6 @@
 from jose import jwt, JWTError
 from fastapi import HTTPException, status
 from app.config import settings
-import cloudinary
-import cloudinary.uploader
 
 
 

@@ -1,5 +1,7 @@
 # Social Media Publisher
 
+[![CI](https://github.com/Aravindd222/social-media-publisher/actions/workflows/ci.yml/badge.svg)](https://github.com/Aravindd222/social-media-publisher/actions/workflows/ci.yml)
+
 A full-stack Social Media Management Platform built with **FastAPI**, **Celery + Beat**, **Redis**, **PostgreSQL**, and **React (Vite)**.
 
 ---
@@ -86,9 +88,27 @@ npm run dev
 
 ---
 
-## 4. Running Tests
+## 4. Running Tests & Linting
 
 ```bash
 cd backend
+ruff check app tests
 pytest -v -W default
 ```
+
+To run the PostgreSQL `FOR UPDATE SKIP LOCKED` concurrency test locally against a running Postgres instance:
+
+```bash
+cd backend
+TEST_POSTGRES_URL=postgresql://postgres:yourpassword@localhost:5432/social_publisher_db pytest -v tests/test_postgres_concurrency.py
+```
+
+---
+
+## 5. CI/CD (GitHub Actions)
+
+- **CI (`.github/workflows/ci.yml`)**: Runs on pushes and PRs to `main`:
+  - `backend-lint-and-test`: Ruff lint, Alembic `upgrade head` on PostgreSQL 15, Pytest suite with `--cov-fail-under=75`, and `test_postgres_concurrency.py`.
+  - `frontend-lint-and-build`: ESLint (`npm run lint`) and Vite production build (`npm run build`).
+  - `docker-verify`: Verifies no `.env` files are tracked in Git, validates `docker compose config --quiet`, and builds `backend` and `frontend` Docker images.
+- **CD (`.github/workflows/cd.yml`)**: Manual `workflow_dispatch` workflow to build and push tagged `backend` and `frontend` images to Docker Hub using `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` secrets.
