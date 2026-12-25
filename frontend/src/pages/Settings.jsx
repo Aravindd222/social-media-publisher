@@ -6,6 +6,7 @@ import {
   CheckIcon
 } from "@heroicons/react/24/outline";
 import { connectInstagram, deleteSocialAccount, initLinkedInOAuth } from "../api/social";
+import { getSocialStatus } from "../api/posts";
 
 export default function Settings() {
 
